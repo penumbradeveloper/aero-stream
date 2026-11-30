@@ -255,7 +255,9 @@ input[type=color] { flex: none; width: 46px; height: 40px; padding: 2px; border:
    mais clara e brilhante, e "apagava" quando a animação acabava. A película um pouco mais opaca dá o mesmo vidro, sempre igual. */
 .bolha::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 50%; background: rgba(255,255,255,.28); pointer-events: none; }
 [data-tema=escuro] .bolha::before { background: rgba(22,26,32,.28); }
-@keyframes bolhaSurge { from { transform: scale(.05); } 60% { transform: scale(1.06); } to { transform: scale(1); } }
+/* (1.0.7) o surgir mexe em "scale" (e não em transform): duas animações de transform no mesmo elemento, mesmo com a primeira já acabada,
+   tiravam o "respirar" da placa de vídeo e o app recalculava o estilo 60 vezes por segundo parado em Conexões */
+@keyframes bolhaSurge { from { scale: .05; } 60% { scale: 1.06; } to { scale: 1; } }
 [data-tema=escuro] .bolha { border-color: rgba(255,255,255,.25); box-shadow: 0 10px 28px rgba(0,0,0,.4), inset 0 -12px 24px rgba(255,255,255,.07), inset 0 7px 14px rgba(255,255,255,.2); }
 [data-visual=lite] .bolha { animation: bolhaSurge .5s ease backwards; } [data-visual=lite] .bolha::before { display: none; }
 .bolha.ausente { filter: saturate(.45); }
@@ -843,7 +845,7 @@ input[type=range].ajustando::-webkit-slider-thumb { transform: scale(1.35); }
 .cham-toque-botoes { display: flex; gap: 8px; flex: none; } .cham-toque-botoes .btn.redondo { width: 48px; height: 48px; }
 .cham-toque .btn.ok { animation: chamPula 1.2s ease-in-out infinite; }
 @keyframes chamEntra { from { opacity: 0; transform: translateX(60px) scale(.9); } }
-@keyframes chamPula { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+@keyframes chamPula { 0%, 100% { translate: 0 0; } 50% { translate: 0 -3px; } } /* (1.0.7) translate: não briga com a animação de entrada do botão */
 .cham-janela { position: fixed; z-index: 45; color: #fff; --cv: #2fb4e8; background: radial-gradient(ellipse 95% 60% at 50% -8%, #3cc4f2 0%, #1283c2 26%, #0a4f7e 50%, #052a45 72%, #020d18 100%); box-shadow: 0 24px 70px rgba(0,0,0,.55); overflow: hidden; animation: chamEntra .45s var(--mola) both; }
 .cham-janela.saindo { opacity: 0; transform: scale(.94); transition: opacity .3s, transform .3s; }
 .cham-janela .btn.sec { color: #fff; text-shadow: none; background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.16); box-shadow: inset 0 1px 0 rgba(255,255,255,.18); }
@@ -1159,6 +1161,8 @@ input[type=range].ajustando::-webkit-slider-thumb { transform: scale(1.35); }
 .tk-cham-palco { position: relative; overflow: hidden; display: flex; flex-direction: column; align-items: center; gap: 10px; margin: 0 12px 8px; padding: 16px 14px 14px; border-radius: 22px; color: #fff;
   background: radial-gradient(ellipse 95% 80% at 50% -10%, #3cc4f2 0%, #1283c2 30%, #0a4f7e 62%, #052a45 100%); box-shadow: 0 10px 30px rgba(0,30,60,.35), inset 0 1px 0 rgba(255,255,255,.25); animation: popin .4s var(--mola) both; }
 .tk-cham-palco[hidden] { display: none; }
+.tk-cham-palco.cham-tela-propria { background: var(--cham-fundo); background-position: center; }
+.tk-cham-palco.cham-sem-bolhas > .tk-cham-ceu { display: none; }
 .tk-cham-ceu { position: absolute; inset: 0; pointer-events: none; }
 .tk-cham-ceu i { position: absolute; bottom: -60px; width: 46px; height: 46px; border-radius: 50%; border: 1px solid rgba(255,255,255,.22); background: radial-gradient(circle at 32% 26%, rgba(255,255,255,.5) 0 8%, transparent 24%); animation: chamBolha 16s linear infinite; }
 .tk-cham-ceu i:nth-child(1) { left: 8%; } .tk-cham-ceu i:nth-child(2) { left: 70%; width: 30px; height: 30px; animation-delay: -6s; } .tk-cham-ceu i:nth-child(3) { left: 42%; width: 64px; height: 64px; animation-delay: -11s; animation-duration: 22s; }
@@ -1204,7 +1208,7 @@ input[type=range].ajustando::-webkit-slider-thumb { transform: scale(1.35); }
 .tk-membro-nome { font-weight: 700; font-size: 14px; display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
 .tk-coroa { color: #f0b400; display: inline-grid; }
 @media (max-width: 760px) { .tk-membros { position: absolute; right: 0; top: 0; bottom: 0; z-index: 5; background: rgba(var(--vidro-rgb), .96); width: min(260px, 80vw); } .tk-corpo { position: relative; } }
-.bolhas .bolha.nasce { animation: bolhaSurge .6s var(--mola) both, respirar 7s ease-in-out .8s infinite; } /* um amigo ficou online: a bolha se forma */
+.bolhas .bolha.nasce { animation: bolhaSurge .6s var(--mola) backwards, respirar 7s ease-in-out .8s infinite; } /* um amigo ficou online: a bolha se forma */
 
 /* ---------- embeds do chat: uma bolha de sabão em volta da mídia ----------
    (0.5.9-6) A imagem/vídeo fica parada; só a película em volta se mexe, como se o ar passasse por ela: um lado estufa e o outro
@@ -1681,7 +1685,7 @@ html[data-teclado] .cham-janela.modo-pip, html[data-teclado] .cham-janela.modo-m
 .conex-rolar { margin: 0 -18px -18px; padding: 0 18px 18px; border-radius: 0 0 var(--raio) var(--raio); }
 @media (max-width: 520px) { .bolhas { grid-template-columns: minmax(0, 1fr); } .bolha { width: min(100%, 244px); } }
 .bolhas .bolha.espera { animation: none !important; visibility: hidden; }
-.bolhas .bolha.nasce { animation: bolhaSurge .6s var(--mola) both, respirar 7s ease-in-out .6s infinite; }
+.bolhas .bolha.nasce { animation: bolhaSurge .6s var(--mola) backwards, respirar 7s ease-in-out .6s infinite; }
 .bolhas.muitas .bolha { animation: none !important; } /* mais de 5 online: todas aparecem juntas, paradas (sem pesar) */
 .bolhas .bolha.filtrada { display: none; }
 .conex-achados { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; } .conex-achados[hidden] { display: none; }
@@ -1966,6 +1970,7 @@ html.ar-arrastando .home *, html.ar-arrastando .home *::before, html.ar-arrastan
 .tk-canal.novo { width: 30px; padding: 0; justify-content: center; }
 .tk-canal-n { font-style: normal; font-size: 11px; font-weight: 700; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; display: inline-grid; place-items: center; background: var(--cor); color: var(--sobre-cor, #fff); }
 .tk-canal.voz .tk-canal-n { background: #3ddc84; color: #06240f; }
+.tk-canal-mudo { display: inline-grid; place-items: center; opacity: .6; }
 .tk-canais-sep { width: 1px; height: 18px; flex: none; background: color-mix(in srgb, var(--texto, #fff) 15%, transparent); margin: 0 2px; }
 
 /* (0.7.14) Aero Bubble: a assinatura (três planos em bolhas de vidro) */
@@ -2761,6 +2766,21 @@ html .tk-lado .tk-eu.compacto.tem-eu-av .avatar { --t: var(--eu-av) !important; 
 .pf-salvo { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-radius: 10px; background: rgba(255,255,255,.3); border: 1px solid rgba(0,0,0,.06); min-width: 0; }
 .pf-salvo > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pf-salvo.vazio > span { opacity: .6; }
+.pf-salvo:not(.vazio) { align-items: stretch; gap: 10px; padding: 8px; }
+.pf-salvo-mini { position: relative; flex: none; width: 112px; height: 72px; border-radius: 10px; overflow: hidden; box-shadow: 0 2px 8px rgba(0,0,0,.18); }
+.pf-salvo-mini.vazio { width: 44px; height: 30px; display: grid; place-items: center; background: rgba(120,150,170,.18); box-shadow: none; opacity: .7; }
+.pf-salvo-ban { position: absolute; left: 0; top: 0; right: 0; height: 34px; overflow: hidden; }
+.pf-salvo-ban img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.pf-salvo-av { position: absolute; left: 6px; top: 18px; width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 2px solid rgba(255,255,255,.9); background: #0003; overflow: hidden; display: grid; place-items: center; }
+.pf-salvo-av .avatar { --t: 30px !important; }
+.pf-salvo-eu { position: absolute; left: 6px; right: 6px; bottom: 4px; font-size: 11.5px; font-weight: 700; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.7); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pf-salvo-info { display: flex; flex-direction: column; justify-content: center; gap: 3px; min-width: 0; }
+.pf-salvo-tit { gap: 4px; min-width: 0; }
+.pf-salvo-nome { min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 700; text-align: left; cursor: text; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pf-salvo-nome:hover { text-decoration: underline dotted; }
+.pf-salvo-campo { min-width: 0; flex: 1 1 auto; padding: 4px 8px; font-weight: 700; }
+.pf-salvo-acoes { gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+@media (max-width: 420px) { .pf-salvo-mini { width: 84px; height: 56px; } .pf-salvo-ban { height: 26px; } .pf-salvo-av { top: 12px; width: 26px; height: 26px; } .pf-salvo-av .avatar { --t: 26px !important; } }
 [data-tema=escuro] .pf-salvo { background: rgba(255,255,255,.05); border-color: rgba(255,255,255,.08); }
 
 /* (0.8.1) feedbacks: não lidos e o relatório de diagnóstico */
@@ -6420,3 +6440,14 @@ button.cx-recolhe > small { margin-left: auto; font-weight: 600; }
 .ass-codigo-caixa[hidden] { display: none; }
 .ass-codigo { padding: 4px 10px; border-radius: 8px; background: color-mix(in srgb, var(--txt, #15232d) 8%, transparent); font-size: 13px; letter-spacing: .04em; overflow-wrap: anywhere; min-width: 0; }
 .ass-cfg .ass-codigo-caixa, .opcao .ass-codigo-caixa { justify-content: flex-start; }
+
+/* (1.0.7) "Telas": a mesa em miniatura, cada monitor no lugar dele (clicar marca/desmarca). Fica sempre dentro do menu: largura 100%, altura limitada */
+.mesa-telas { position: relative; margin: 2px auto 0; box-sizing: border-box; }
+.mesa-tela { position: absolute; box-sizing: border-box; padding: 0; margin: 0; border: 2px solid rgba(120,150,170,.35); border-radius: 6px; overflow: hidden; background: rgba(0,0,0,.55); color: #fff; cursor: pointer; transform: scale(.94); transition: transform .3s var(--mola), border-color .2s, box-shadow .2s; }
+.mesa-tela img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: .5; transition: opacity .2s; }
+.mesa-tela span { position: relative; display: grid; place-items: center; width: 100%; height: 100%; font-weight: 700; font-size: 15px; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
+.mesa-tela:hover { transform: scale(.97); }
+.mesa-tela.on { border-color: var(--cor); box-shadow: 0 0 0 2px rgba(var(--vidro-rgb), .25), 0 0 12px var(--cor); }
+.mesa-tela.on img { opacity: 1; }
+.chip-tela { padding: 4px 12px; border-radius: 30px; border: 1px solid rgba(120,150,170,.35); background: rgba(var(--vidro-rgb), .12); color: var(--texto); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .2s, border-color .2s; }
+.chip-tela.on { background: var(--cor); border-color: var(--cor); color: var(--sobre-cor, #fff); }

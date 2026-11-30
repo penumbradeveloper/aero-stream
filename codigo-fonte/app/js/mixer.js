@@ -284,7 +284,7 @@
       try {
         if (!comp) { p.fechar(); await ctx.alternar(); return; }
         let fonte = { id: null };
-        if (A.plat.desktop) { fonte = await U.escolherFonte(); if (!fonte) return; }
+        if (A.plat.desktop) { fonte = await U.escolherFonte({ perguntar: true }); if (!fonte) return; }
         await S.trocarFonte({ fonteId: fonte.id, fonte: fonte.id ? fonte : null });
         p.fechar();
       } catch (e) { if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') U.toast(e.message || String(e), { tipo: 'erro' }); }
@@ -315,7 +315,8 @@
     pintarInfo();
     const off = A.evt.on('sala:estat', () => vivo && pintarInfo());
 
-    corpo.append(status, trocar, titulo(T('Modo', 'Mode')), modo, desc, linhaOpc(T('Compartilhar o som', 'Share sound'), som), appsBox,
+    const telas = U.secaoMonitores({ titulo: titulo(T('Telas', 'Screens'), T('quais mostrar', 'which to show')) });
+    corpo.append(status, trocar, telas, titulo(T('Modo', 'Mode')), modo, desc, linhaOpc(T('Compartilhar o som', 'Share sound'), som), appsBox,
       titulo(T('Qualidade', 'Quality')), ...A.gpu.seletoresQualidade(aplicarQ), vivoInfo,
       h('details', { class: 'mais' }, h('summary', {}, T('Avançado', 'Advanced')), M.avancadoHost()));
     const p = U.popover(ancora, corpo, { largura: 400, titulo: T('Compartilhar', 'Share'), aoFechar: () => { vivo = false; apps.parar(); off(); } });

@@ -1054,7 +1054,7 @@
     // (1.0.3) as que ninguém vê ficam paradas: fora da tela (rolou para longe, numa lista comprida) ou atrás de uma janela aberta (o editor do
     // perfil, um aviso). Com o editor aberto, as gotas, bolhas e prévias das Configurações de trás andavam a cada quadro, e o app gastava um
     // terço da CPU parado. Voltam do mesmo ponto quando aparecem de novo
-    const vistaDe = new WeakMap(); let reverQ = 0;
+    const vistaDe = new WeakMap(), vigiados = new Set(); let reverQ = 0;
     const rever = () => { if (!reverQ) reverQ = setTimeout(() => { reverQ = 0; varrerEligar(); }, 60); };
     const io = window.IntersectionObserver ? new IntersectionObserver((es) => { let mudou = false; for (const e of es) { if (vistaDe.get(e.target) !== e.isIntersecting) { vistaDe.set(e.target, e.isIntersecting); mudou = true; } } if (mudou) rever(); }, { rootMargin: '120px' }) : null;
     const palco = () => document.getElementById('palco');
@@ -1068,7 +1068,7 @@
       // (1.0.3) o que entra de fora de uma caixa recortada (a doca da prévia começa escondida embaixo da tela de mentira): conta a caixa,
       // senão a peça nunca era "vista", ficava parada fora e a doca não subia nunca
       t = t.closest('.mq-tela') || t;
-      if (!vistaDe.has(t)) { vistaDe.set(t, true); io.observe(t); return false; } // até o observador responder, conta como vista
+      if (!vistaDe.has(t)) { vistaDe.set(t, true); io.observe(t); vigiados.add(t); return false; } // até o observador responder, conta como vista
       return !vistaDe.get(t);
     };
     A.evt.on('modal', () => rever());
@@ -1077,10 +1077,12 @@
       const agora = performance.now(), lite = document.documentElement.dataset.visual === 'lite' || document.documentElement.dataset.assistindo === '1';
       const modal = !!document.documentElement.dataset.modal, pc = palco();
       lista = document.getAnimations().filter(infinita);
+      // (1.0.7) o observador segurava para sempre os elementos que já saíram da página (cada conversa fechada deixava os seus na memória)
+      if (io) for (const t of vigiados) if (!t.isConnected) { io.unobserve(t); vigiados.delete(t); vistaDe.delete(t); }
       for (const a of lista) {
         // (1.0.2) todas no mesmo relógio (o tempo da página): antes cada uma seguia do ponto em que foi pega, e as bolhas do chat ficavam
         // cada uma num passo. As que têm atraso de propósito (as estrelinhas em volta da foto) continuam com o atraso delas
-        if (!a._rel) { a._rel = { leve: soMove(a) }; a.pause(); try { a.currentTime = agora; } catch (e) { /* ok */ } }
+        if (!a._rel) { const r0 = a._rel = { leve: soMove(a) }; try { a.addEventListener('cancel', () => { r0.morta = true; }, { once: true }); } catch (e) { /* ok */ } a.pause(); try { a.currentTime = agora; } catch (e) { /* ok */ } }
         const r = a._rel, lp = lite && !UTIL.test(a.animationName || '');
         if (lp && !r.lp) { try { a.currentTime = 0; } catch (e) { /* ok */ } } // (1.0.2) paradas no primeiro quadro de verdade: todas iguais
         r.lp = lp; r.parada = lp ? true : escondida(a.effect.target, modal, pc) || pausadaNoCss(a);
@@ -1099,12 +1101,16 @@
     // ser tocada de novo: mexer no tempo dela (ou dar play/pause) a ressuscita como uma animação órfã, que fica para sempre na página. Com o
     // app minimizado o relógio roda o tempo todo, e cada fala deixava mais 32 órfãs (o Equalizador): depois de uma série inteira eram milhares,
     // empurradas 30 vezes por segundo, e a interface travava ao voltar. Quem foi cancelada sai da lista na hora
-    const morta = (a) => { try { return a.playState === 'idle'; } catch (e) { return true; } };
+    // (1.0.7) quem morreu avisa (o evento "cancel" da animação, que dispara quando o CSS tira a animação, o elemento sai da página ou some):
+    // perguntar o playState de cada uma, 30 vezes por segundo, obrigava o navegador a recalcular o estilo e o layout da página a cada passo
+    // (era o que mais gastava com as Configurações abertas e paradas). A conferência pelo playState fica só na varredura, de tempos em tempos
+    const morta = (a) => !a._rel || a._rel.morta;
     const tirarMortas = () => { if (lista.some(morta)) lista = lista.filter((a) => !morta(a)); };
+    const conferirMortas = () => { for (const a of lista) { if (a._rel && !a._rel.morta) { try { if (a.playState === 'idle') a._rel.morta = true; } catch (e) { a._rel.morta = true; } } } tirarMortas(); };
     // entrega ao navegador as que podem andar sozinhas e pega de volta as que precisam parar (ou todas, fora do modo rápido)
     const sincronizar = () => {
       const agora = performance.now(), nat = rapido();
-      tirarMortas();
+      conferirMortas();
       for (const a of lista) {
         const r = a._rel; if (!r) continue;
         if (nat && !r.parada && r.leve) { if (!r.nativo) { try { a.startTime = 0; if (a.playState !== 'running') a.play(); r.nativo = true; } catch (e) { /* segue no relógio */ } } }
@@ -1129,12 +1135,12 @@
       tPasso = setInterval(passo, 1000 / FPS);
     };
     const varrer0 = varrer;
-    const varrerEligar = () => { if (ocioso) return; varrer0(); ligar(); };
+    const varrerEligar = () => { if (ocioso) return; varrer0(); ligar(); if (U.conferirFiltrosNome) U.conferirFiltrosNome(); };
     // (0.9.0) a varredura (que lê o estilo de cada animação) é de 400 ms só com a janela em foco; sem foco, a cada 1,5 s; minimizada ou
     // parada, não roda (antes rodava sempre 2,5 vezes por segundo, até com o app escondido)
     let tVarrer = 0;
     const agendarVarrer = () => { clearTimeout(tVarrer); tVarrer = 0; if (ocioso || document.hidden) return; tVarrer = setTimeout(() => { const ir = () => { varrerEligar(); agendarVarrer(); }; if (window.requestIdleCallback) requestIdleCallback(ir, { timeout: 400 }); else ir(); }, A.naFrente() ? 900 : 2500); }; // (1.0.2) no tempo livre do app: nunca rouba um quadro // (1.0.2) 900 ms / 2,5 s: cada varredura lê o estilo de todas as animações
-    A.evt.on('ocioso', (o) => { if (o) { clearTimeout(tVarrer); tVarrer = 0; sincronizar(); pararPasso(); } else { varrerEligar(); agendarVarrer(); } });
+    A.evt.on('ocioso', (o) => { if (o) { clearTimeout(tVarrer); tVarrer = 0; sincronizar(); pararPasso(); if (U.conferirFiltrosNome) U.conferirFiltrosNome(true); } else { varrerEligar(); agendarVarrer(); } });
     const mudouJanela = () => { varrerEligar(); agendarVarrer(); };
     document.addEventListener('visibilitychange', mudouJanela); addEventListener('focus', mudouJanela); addEventListener('blur', mudouJanela); A.evt.on('frente', mudouJanela);
     mudouJanela();
@@ -1156,20 +1162,23 @@
       raf = 0; if (!ev) return;
       if (root.dataset.parallax === '0' || root.dataset.visual === 'lite' || root.dataset.assistindo === '1') { limpar(alvo); alvo = null; apagarLuzes(); if (U.fundoBolhas.atual) U.fundoBolhas.atual.style.transform = ''; return; }
       const mx = (ev.clientX / innerWidth - 0.5) * 2, my = (ev.clientY / innerHeight - 0.5) * 2;
+      // (1.0.7) primeiro mede tudo, depois escreve: medir depois de escrever obrigava o navegador a refazer o estilo no meio de cada quadro
+      const novas = [];
+      for (let v = ev.target.closest && ev.target.closest('.vidro'); v && novas.length < 3; v = v.parentElement && v.parentElement.closest('.vidro')) novas.push(v);
+      const rects = novas.map((v) => v.getBoundingClientRect());
+      const el = ev.target.closest && ev.target.closest('.paralax,.tile,.bolha');
+      const r = el && el.getBoundingClientRect();
       const bolhas = U.fundoBolhas.atual;
       if (bolhas) bolhas.style.transform = `translate3d(${(mx * -14).toFixed(1)}px, ${(my * -14).toFixed(1)}px, 0)`;
       if (root.dataset.tela === 'splash') { const esf = document.querySelector('.tela.ativa .esfera'); if (esf) { esf.style.setProperty('--mx', mx.toFixed(3)); esf.style.setProperty('--my', my.toFixed(3)); } }
       // a luz: o vidro embaixo do mouse (e os vidros em volta dele, como o painel que contém um cartão de vidro)
-      const novas = [];
-      for (let v = ev.target.closest && ev.target.closest('.vidro'); v && novas.length < 3; v = v.parentElement && v.parentElement.closest('.vidro')) novas.push(v);
       for (const v of luzes) if (!novas.includes(v)) { v.style.removeProperty('--luz-x'); v.style.removeProperty('--luz-y'); }
-      for (const v of novas) { const r = v.getBoundingClientRect(); v.style.setProperty('--luz-x', Math.round(ev.clientX - r.left) + 'px'); v.style.setProperty('--luz-y', Math.round(ev.clientY - r.top) + 'px'); }
+      novas.forEach((v, i) => { v.style.setProperty('--luz-x', Math.round(ev.clientX - rects[i].left) + 'px'); v.style.setProperty('--luz-y', Math.round(ev.clientY - rects[i].top) + 'px'); });
       luzes = novas;
-      const el = ev.target.closest && ev.target.closest('.paralax,.tile,.bolha');
       if (alvo && alvo !== el) limpar(alvo);
       alvo = el;
       if (!el) return;
-      const r = el.getBoundingClientRect(), x = A.limitar((ev.clientX - r.left) / r.width, 0, 1), y = A.limitar((ev.clientY - r.top) / r.height, 0, 1);
+      const x = A.limitar((ev.clientX - r.left) / (r.width || 1), 0, 1), y = A.limitar((ev.clientY - r.top) / (r.height || 1), 0, 1);
       el.classList.add('mexendo');
       el.style.setProperty('--rx', ((0.5 - y) * 10).toFixed(2) + 'deg'); // o mouse em cima inclina para trás; embaixo, para frente
       el.style.setProperty('--ry', ((x - 0.5) * 10).toFixed(2) + 'deg');
@@ -1274,8 +1283,33 @@
       + '<filter id="nm-agua" x="-10%" y="-30%" width="120%" height="160%"><feTurbulence type="fractalNoise" baseFrequency="0.018 0.07" numOctaves="2" seed="3" result="t"><animate attributeName="baseFrequency" dur="5s" values="0.018 0.07;0.024 0.09;0.018 0.07" repeatCount="indefinite"/></feTurbulence><feDisplacementMap in="SourceGraphic" in2="t" scale="3.5" xChannelSelector="R" yChannelSelector="G"/></filter>'
       + '<filter id="nm-fogo" x="-15%" y="-220%" width="130%" height="340%" color-interpolation-filters="sRGB"><feTurbulence type="fractalNoise" baseFrequency="0.045 0.11" numOctaves="2" seed="7" stitchTiles="stitch" x="0" y="-32" width="64" height="32" result="t"/><feOffset in="t" x="0" y="-32" width="64" height="32" result="a"><animate attributeName="dy" values="0;-2;-4;-6;-8;-10;-12;-14;-16;-18;-20;-22;-24;-26;-28;-30" dur="0.6s" calcMode="discrete" repeatCount="indefinite"/></feOffset><feOffset in="t" x="0" y="-32" width="64" height="32" result="b"><animate attributeName="dy" values="32;30;28;26;24;22;20;18;16;14;12;10;8;6;4;2" dur="0.6s" calcMode="discrete" repeatCount="indefinite"/></feOffset><feMerge x="0" y="-32" width="64" height="32" result="o"><feMergeNode in="a"/><feMergeNode in="b"/></feMerge><feTile in="o" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="14" xChannelSelector="R" yChannelSelector="G"/></filter>'
       + '</defs></svg>';
-    document.body.append(d.firstChild);
+    svgNome = d.firstChild; document.body.append(svgNome);
+    try { svgNome.pauseAnimations(); } catch (e) { /* ok */ }
+    U.conferirFiltrosNome();
   };
+  // (1.0.7) os filtros andam só enquanto algum nome com Água ou Fogo está animando na tela. Antes, depois do primeiro (abrir o editor do
+  // perfil, por exemplo), as ondas do SVG ficavam andando para sempre, e isso obrigava o navegador a refazer o estilo da página a cada
+  // quadro em que qualquer outra animação andasse (o app inteiro gastava bem mais parado)
+  let svgNome = null, filtrosAndando = false, conferirQ = 0;
+  const NM_FX = ':is([data-nm-e=agua], [data-nm-e=fogo])';
+  const NM_ANIMA = `:is(.perfil-cartao, .mini-perfil, .nm-amostra .nm-op:is(:hover, .sel), .cx-msg:hover .cx-cab, .tk-item:hover, .tk-eu:hover) .nm${NM_FX}, .nm${NM_FX}:hover`;
+  U.conferirFiltrosNome = (parar) => {
+    if (!svgNome) return;
+    const raiz = document.documentElement;
+    let anda = false;
+    if (!parar && !document.hidden && raiz.dataset.anim !== 'nenhuma' && raiz.dataset.visual !== 'lite') {
+      for (const n of document.querySelectorAll(NM_ANIMA)) { if (n.checkVisibility ? n.checkVisibility() : n.offsetParent) { anda = true; break; } }
+    }
+    if (anda === filtrosAndando) return;
+    filtrosAndando = anda;
+    try { if (anda) svgNome.unpauseAnimations(); else svgNome.pauseAnimations(); } catch (e) { /* ok */ }
+  };
+  // passar o mouse num nome (na lista, no chat) liga na hora; sair dele desliga
+  document.addEventListener('pointerover', (e) => {
+    if (!svgNome || conferirQ) return;
+    if (!filtrosAndando && !(e.target.closest && e.target.closest('.nm, .cx-msg, .tk-item, .tk-eu, .nm-op'))) return;
+    conferirQ = requestAnimationFrame(() => { conferirQ = 0; U.conferirFiltrosNome(); });
+  }, { capture: true, passive: true });
   U.aplicarNome = (el, nm) => {
     if (!el) return el;
     const desfazLetras = () => { if (el.querySelector(':scope > .nm-l')) el.textContent = el.textContent; delete el.dataset.nmA; delete el.dataset.nmL; };
@@ -1476,10 +1510,20 @@
       n = nn; raiz.textContent = '';
       const largCol = (w - 14 * (n - 1)) / n;
       const medida = h('div', { class: 'mosaico-col medindo', estilo: { position: 'absolute', visibility: 'hidden', width: largCol + 'px', left: '-99999px', top: '0' } });
-      raiz.append(medida);
-      lista.forEach((it) => medida.append(it)); // (1.0.0) as largas também: medidas na largura de uma coluna, para saber se cabem num buraco
-      const altura = new Map(lista.map((it) => [it, it.offsetHeight])); // um layout só
-      medida.remove();
+      // (1.0.7) as alturas da última vez (mesma largura de coluna) vêm da memória: a caixa entra direto no lugar, sem montar tudo escondido
+      // para medir (era a maior parte da espera ao abrir as Configurações). O que mudou de tamanho é anotado para a próxima vez
+      const faixa = n + ':' + Math.round(largCol / 8);
+      let altura = null;
+      const lembradas = alturasMos()[faixa];
+      if (lembradas) { altura = new Map(); for (const it of lista) { const v = lembradas[chaveMos(it)]; if (!(v > 0)) { altura = null; break; } altura.set(it, v); } }
+      if (!altura) {
+        raiz.append(medida);
+        lista.forEach((it) => medida.append(it)); // (1.0.0) as largas também: medidas na largura de uma coluna, para saber se cabem num buraco
+        altura = new Map(lista.map((it) => [it, it.offsetHeight])); // um layout só
+        medida.remove();
+        const novo = {}; for (const it of lista) novo[chaveMos(it)] = altura.get(it); guardarMos(faixa, novo);
+      }
+      faixaAtual = faixa;
       for (const it of lista) if (!it.classList.contains('larga')) it.style.containIntrinsicSize = 'auto ' + altura.get(it) + 'px'; // (1.0.3) fora da tela, a caixa guarda o tamanho dela
       let cols = null, alts = null;
       for (const it of lista) {
@@ -1501,8 +1545,28 @@
         cols[k].append(it); alts[k] += altura.get(it) + 14;
       }
     };
+    // anota o tamanho de verdade das caixas largas e das que já apareceram (o observador avisa sem obrigar o navegador a medir nada)
+    let faixaAtual = '';
+    const anotar = window.ResizeObserver ? new ResizeObserver((es) => {
+      if (!faixaAtual || !n) return;
+      const mudou = {};
+      for (const e of es) { const t = e.target; if (t.classList.contains('larga') || !t.isConnected) continue; const b = e.borderBoxSize && e.borderBoxSize[0], v = Math.round(b ? b.blockSize : e.contentRect.height); if (v > 0) mudou[chaveMos(t)] = v; }
+      guardarMos(faixaAtual, mudou, true);
+    }) : null;
+    if (anotar) lista.forEach((it) => anotar.observe(it, { box: 'border-box' }));
     if (window.ResizeObserver) new ResizeObserver(montar).observe(raiz); else { raiz.append(...lista); }
     return raiz;
+  };
+  // a chave de cada caixa: o título dela (as caixas sem título, pela ordem do texto do começo)
+  const chaveMos = (it) => { if (!it._mos) { const t = it.querySelector('h1, h2, h3, h4'); it._mos = ((t || it).textContent || '').trim().slice(0, 48) || '?'; } return it._mos; };
+  let memMos = null, gravarMosQ = 0;
+  const alturasMos = () => { if (!memMos) { try { memMos = JSON.parse(localStorage.getItem('aero-mosaico') || '{}') || {}; } catch (e) { memMos = {}; } } return memMos; };
+  const guardarMos = (faixa, alturas, somar) => {
+    const m = alturasMos(); const ant = m[faixa];
+    if (somar) { if (!ant) return; let algo = false; for (const k in alturas) if (Math.abs((ant[k] || 0) - alturas[k]) > 2) { ant[k] = alturas[k]; algo = true; } if (!algo) return; }
+    else m[faixa] = alturas;
+    const ks = Object.keys(m); if (ks.length > 12) delete m[ks[0]]; // poucas larguras guardadas
+    clearTimeout(gravarMosQ); gravarMosQ = setTimeout(() => { try { localStorage.setItem('aero-mosaico', JSON.stringify(m)); } catch (e) { /* ok */ } }, 1500);
   };
 
   U.popover = (ancora, conteudo, { largura = 340, aoFechar, titulo } = {}) => {

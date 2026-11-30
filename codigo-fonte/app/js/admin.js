@@ -455,10 +455,31 @@
         h('div', { class: 'linha', estilo: { gap: '6px' } }, busca, U.btn(T('Adicionar', 'Add'), { icone: 'mais', tipo: 'sec', peq: true, onclick: adicionar })), chips,
         linhaPlano, h('div', { class: 'linha', estilo: { gap: '6px', 'flex-wrap': 'wrap' } }, botao, verLista), listaCx));
     })() : null;
+    // (1.0.7) as notificações do celular: manda um toque (sem notificação) para os seus aparelhos e mostra o que o Google respondeu
+    function testePush() {
+      const saida = h('div', { class: 'col peq', estilo: { gap: '4px' } });
+      const nomeTipo = { android: T('Android (push do Google)', 'Android (Google push)'), web: T('Site/navegador', 'Site/browser'), 'android-sem-google': T('Android sem o push do Google (só a checagem de 15 min)', 'Android without Google push (15-min checks only)') };
+      const b = U.btn(T('Testar', 'Test'), { icone: 'sino', tipo: 'sec', peq: true, onclick: async () => {
+        b.disabled = true; saida.replaceChildren(h('span', { class: 'suave' }, T('Testando...', 'Testing...')));
+        try {
+          const r = await API.req('admin/push-teste');
+          const ok = (x) => h('span', { class: x ? 'ok' : 'erro' }, x ? '✔ ' : '✘ ');
+          saida.replaceChildren(
+            h('div', {}, ok(r.segredo), T('Conta do Firebase no servidor', 'Firebase account on the server')),
+            h('div', {}, ok(r.acesso), T('Acesso ao push do Google', 'Access to Google push')),
+            r.ultimoErro ? h('div', { class: 'suave selecionavel' }, T('Último erro: ', 'Last error: ') + r.ultimoErro) : null,
+            ...(r.aparelhos.length ? r.aparelhos.map((x, i) => h('div', { class: 'selecionavel' }, ok(x.tipo !== 'android' || x.st === 200), (i + 1) + '. ' + nomeTipo[x.tipo] + (x.st ? ' · ' + x.st : '') + (x.sessao ? '' : T(' · sessão encerrada', ' · session ended')) + (x.det ? ' · ' + x.det.slice(0, 140) : '')))
+              : [h('div', { class: 'suave' }, T('Nenhum aparelho com notificações nesta conta.', 'No device with notifications on this account.'))]));
+        } catch (e) { saida.replaceChildren(h('span', { class: 'erro' }, e.message)); }
+        b.disabled = false;
+      } });
+      return secao(T('Notificações no celular', 'Phone notifications'), h('div', { class: 'col', estilo: { gap: '8px' } },
+        h('p', { class: 'peq suave' }, T('Manda um toque silencioso para os seus aparelhos e mostra se o Google entregou.', 'Sends a silent ping to your devices and shows whether Google delivered it.')), b, saida));
+    }
     // (0.8.0) duas pilhas fixas: as ferramentas de um lado e as listas do outro. Uma lista comprida só cresce para baixo, sem abrir buraco
     // embaixo das outras caixas (a grade em linhas esticava a linha inteira)
     const grade = h('div', { class: 'adm-grade' },
-      h('div', { class: 'adm-pilha' }, blocoConta, blocoPresente),
+      h('div', { class: 'adm-pilha' }, blocoConta, blocoPresente, dev ? testePush() : null),
       h('div', { class: 'adm-pilha' }, dev ? secao(null, lista('feedbacks', T('Feedback', 'Feedback'), feedback, filtroFeedback())) : null, secao(null, lista('denuncias', T('Denúncias', 'Reports'), denuncia))));
     // (0.7.6) desenvolvedor: Analytics (quantas pessoas usam o app; analytics.js) e Equipe (o que já existia). Abre no último escolhido.
     let an = null, cx = null, avP = null;

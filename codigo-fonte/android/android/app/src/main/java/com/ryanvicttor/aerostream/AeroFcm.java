@@ -32,6 +32,10 @@ public class AeroFcm extends FirebaseMessagingService {
         } catch (Throwable e) { /* sem o Google: fica a checagem de tempos em tempos */ }
     }
 
+    private static String lerTudo(HttpURLConnection con) {
+        try (java.io.InputStream in = con.getInputStream()) { byte[] b = new byte[512]; int n = in.read(b); return n > 0 ? new String(b, 0, n, StandardCharsets.UTF_8) : ""; } catch (Exception e) { return ""; }
+    }
+
     static void enviar(Context ctx, String tok) {
         final Context c = ctx.getApplicationContext();
         if (tok == null || tok.isEmpty()) return;
@@ -50,7 +54,7 @@ public class AeroFcm extends FirebaseMessagingService {
                 corpo.put("t", t);
                 corpo.put("f", tok);
                 try (OutputStream o = con.getOutputStream()) { o.write(corpo.toString().getBytes(StandardCharsets.UTF_8)); }
-                boolean ok = con.getResponseCode() == 200;
+                boolean ok = con.getResponseCode() == 200 && !lerTudo(con).contains("\"fim\""); // {fim} = o token de push acabou (sem o Google de verdade)
                 con.disconnect();
                 sp.edit().putBoolean("fcm", ok).apply();
             } catch (Exception e) { /* tenta de novo na próxima vez que abrir */ }

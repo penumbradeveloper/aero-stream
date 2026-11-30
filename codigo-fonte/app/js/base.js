@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const A = (window.Aero = window.Aero || {});
-  A.versao = '1.0.6';
+  A.versao = '1.0.7';
   A.autor = 'Ryan Victtor';
 
   // ---------- plataforma ----------
@@ -73,7 +73,7 @@
     emit(n, d) { (ouvintes[n] || []).forEach((f) => { try { f(d); } catch (e) { A.log.erro('evento ' + n, e); } }); },
     // (1.0.2) ouvinte preso a um pedaço da tela: sai sozinho quando o pedaço sai da página (antes, cada conversa aberta deixava ouvintes
     // para trás, e eles seguravam o chat antigo inteiro na memória: o app ia ficando pesado com o tempo)
-    vivo(el, n, f) { const off = A.evt.on(n, f); presos.push({ el, off, t: Date.now() }); if (!varrendo) varrendo = setInterval(varrerPresos, 15000); return off; },
+    vivo(el, n, f) { const off = A.evt.on(n, f), p = { el, off, t: Date.now() }; presos.push(p); setTimeout(() => { if (el.isConnected) p.visto = true; }, 1000); /* (1.0.7) entrou na tela: sai na próxima varredura depois de sair (antes, a conversa reaberta logo em seguida ficava 1 minuto inteira na memória) */ if (!varrendo) varrendo = setInterval(varrerPresos, 15000); return off; },
   };
   const presos = []; let varrendo = 0;
   function varrerPresos() {
@@ -128,7 +128,7 @@
     discord: { ativo: true, appId: '' },
     ouvir: { ativo: true }, // (1.0.0) "Ouvindo agora": os amigos veem a música que toca neste PC (ouvindo.js)
     gpuModo: 'auto', gpuCache: null,
-    host: { sala: '', chave: '', fps: 0, mbps: 0, preset: 'auto', modo: 'tela', audio: true, codec: 'auto', codificador: '', semEco: true, preview: 'auto', incluirApp: false, appsCaptura: [], capturaDireta: true },
+    host: { sala: '', chave: '', fps: 0, mbps: 0, preset: 'auto', modo: 'tela', audio: true, codec: 'auto', codificador: '', semEco: true, preview: 'auto', incluirApp: false, appsCaptura: [], capturaDireta: true, monitores: [] },
     entrada: { cor: '', lockAuto: true, mostrarCursores: true, vigemDispensado: 0, avisosVistos: {} },
     toque: 'classico', // (0.5.9-7) toque de chamada: 'classico' (Vidro, o padrão), 'novo' (Bolhas), 'marimba' ou 'brisa'. Antes não estava aqui e a escolha se perdia
     volMusica: 0.45,

@@ -1867,13 +1867,41 @@
           pintarSalvos(x);
         } catch (e) { U.toast(e.message, { tipo: 'erro' }); }
       };
+      // (1.0.7) cada espaço é um cartãozinho: o banner (ou as cores do cartão), a foto e o seu nome com o estilo daquele perfil.
+      // O nome do espaço muda com um clique nele (ou no lápis)
+      const imgSalva = (img, i, qual, v) => fetch(`${API.servidor}/api/perfil-salvo-img/${i}/${qual}?v=${v || 0}`, { headers: { Authorization: 'Bearer ' + API.token } })
+        .then((r) => (r.ok ? r.blob() : null)).then((d) => { if (d && img.isConnected !== false) img.src = URL.createObjectURL(d); }).catch(() => {}); // o token nunca vai no endereço
+      const quando = (t) => { try { return new Date(t).toLocaleDateString(A.idioma() === 'en' ? 'en' : 'pt-BR', { day: '2-digit', month: 'short' }); } catch (_) { return ''; } };
       const linhas = Array.from({ length: max }, (_, i) => {
         const x = (r.perfis || [])[i];
-        return h('div', { class: 'pf-salvo' + (x ? '' : ' vazio') },
-          h('span', { class: 'cresce' }, x ? x.nome : T('Espaço ' + (i + 1) + ' (vazio)', 'Slot ' + (i + 1) + ' (empty)')),
-          x ? U.btn(T('Usar', 'Use'), { peq: true, onclick: () => fazer('usar', i) }) : null,
-          U.btn(x ? T('Substituir', 'Replace') : T('Guardar aqui', 'Save here'), { peq: true, tipo: 'sec', onclick: () => { const nome = x ? x.nome : (st.nome || 'Perfil') + ' ' + (i + 1); fazer('salvar', i, { nome }); } }),
-          x ? U.btn('', { icone: 'fechar', peq: true, tipo: 'sec', redondo: true, titulo: T('Apagar', 'Delete'), onclick: () => fazer('apagar', i) }) : null);
+        if (!x) return h('div', { class: 'pf-salvo vazio' },
+          h('div', { class: 'pf-salvo-mini vazio', 'aria-hidden': 'true' }, A.icone('mais', 18)),
+          h('span', { class: 'cresce' }, T('Espaço ' + (i + 1) + ' (vazio)', 'Slot ' + (i + 1) + ' (empty)')),
+          U.btn(T('Guardar aqui', 'Save here'), { peq: true, tipo: 'sec', onclick: () => fazer('salvar', i, { nome: (st.nome || 'Perfil') + ' ' + (i + 1) }) }));
+        const c1 = x.cor1 || '#2d9ee0', c2 = x.cor2 || x.cor1 || '#7fd3ff';
+        const ban = h('div', { class: 'pf-salvo-ban', estilo: { background: `linear-gradient(135deg, ${c1}, ${c2})` } });
+        if (x.bn) { const im = h('img', { alt: '' }); ban.append(im); imgSalva(im, i, 'bn', x.quando); }
+        let av;
+        if (x.a) { av = h('img', { class: 'pf-salvo-av', alt: '' }); imgSalva(av, i, 'a', x.quando); } else av = h('span', { class: 'pf-salvo-av' }, U.avatar(eu, 30));
+        const nomeEu = A.ui.aplicarNome(h('span', { class: 'pf-salvo-eu' }, st.nome || (eu && eu.nome) || (API.eu && API.eu.nome) || ''), x.nm);
+        const mini = h('div', { class: 'pf-salvo-mini', 'aria-hidden': 'true', estilo: { background: `linear-gradient(160deg, ${x.fundo1 || c1}, ${x.fundo2 || x.fundo1 || c2})` } }, ban, av, nomeEu);
+        const nomeTxt = h('button', { type: 'button', class: 'pf-salvo-nome', title: T('Renomear', 'Rename') }, x.nome);
+        const renomear = () => {
+          const ip = h('input', { class: 'campo pf-salvo-campo', maxlength: 30, 'aria-label': T('Nome do perfil salvo', 'Saved profile name') }); ip.value = x.nome;
+          let feito = false;
+          const fim = (ok) => { if (feito) return; feito = true; const v = ip.value.trim(); if (ok && v && v !== x.nome) fazer('renomear', i, { nome: v }); else ip.replaceWith(nomeTxt); };
+          ip.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); fim(true); } else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); fim(false); } });
+          ip.addEventListener('blur', () => fim(true));
+          nomeTxt.replaceWith(ip); ip.focus(); ip.select();
+        };
+        nomeTxt.addEventListener('click', renomear);
+        return h('div', { class: 'pf-salvo' }, mini,
+          h('div', { class: 'pf-salvo-info cresce' }, h('div', { class: 'linha pf-salvo-tit' }, nomeTxt, U.btn('', { icone: 'lapis', peq: true, tipo: 'sec', redondo: true, titulo: T('Renomear', 'Rename'), onclick: renomear })),
+            h('small', { class: 'suave' }, T('Guardado em ', 'Saved on ') + quando(x.quando)),
+            h('div', { class: 'linha pf-salvo-acoes' },
+              U.btn(T('Usar', 'Use'), { peq: true, onclick: () => fazer('usar', i) }),
+              U.btn(T('Substituir', 'Replace'), { peq: true, tipo: 'sec', onclick: () => fazer('salvar', i, { nome: x.nome }) }),
+              U.btn('', { icone: 'fechar', peq: true, tipo: 'sec', redondo: true, titulo: T('Apagar', 'Delete'), onclick: () => fazer('apagar', i) }))));
       });
       salvos.replaceChildren(h('div', { class: 'rot' }, T('Perfis salvos', 'Saved profiles')), ...linhas,
         dica(T('Guarda o perfil como está no editor (foto, banner, estilo do nome, fundo, nameplate, arranjo, bio, música e Mural); as mudanças são salvas junto.', 'Keeps your profile as it is in the editor (photo, banner, name style, background, nameplate, layout, bio, song and Wall); your changes are saved too.')));

@@ -223,7 +223,7 @@
         const som = (lista, toca) => doNivel(lista).map(([id, pt, en]) => peca(h('button', { type: 'button', class: 'bx-som', 'aria-label': T('Ouvir ', 'Listen to ') + T(pt, en), onclick: () => toca(id) }, A.icone('volume', 20)), T(pt, en)));
         secs.push(galeria(T('Toques de ligação', 'Ringtones'), som(X.TOQUES, (id) => A.som && A.som.tocar('toque-x-' + id))));
         secs.push(galeria(T('Som quando você entra na chamada', 'Sound when you join a call'), som(X.SONS_ENTRAR, (id) => A.som && A.som.tocar('entrar-' + id))));
-        secs.push(galeria(T('Ícones do app', 'App icons'), doNivel(X.ICONES).map(([id, pt, en]) => { const im = h('img', { class: 'bx-ic', alt: '' }); if (X.desenharIcone) X.desenharIcone(id, 64).then((u) => { im.src = u; }).catch(() => {}); return peca(im, T(pt, en)); })));
+        secs.push(galeria(T('Ícones do app', 'App icons'), doNivel(X.ICONES).map(([id, pt, en]) => { const im = h('img', { class: 'bx-ic', alt: '' }); if (X.amostraIcone) im.src = X.amostraIcone(id); return peca(im, T(pt, en)); })));
       }
       if (p.id === 'donator') {
         // os 3 estilos do app: três janelinhas com cores diferentes e a seta do arrasto

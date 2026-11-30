@@ -666,11 +666,78 @@
   };
 
   // ---------- seletor de tela/janela do app do PC ----------
-  U.escolherFonte = async () => {
+  // (1.0.7) as telas marcadas em "Telas" (na setinha de compartilhar) viram a fonte: uma tela, ou várias juntas numa imagem só
+  const fonteDasTelas = (ms) => (ms.length === 1 ? { id: ms[0].id, nome: ms[0].nome, tipo: 'tela' }
+    : { id: 'monitores', tipo: 'monitores', monitores: ms, nome: ms.length === U._nMonitores ? T('Todas as telas', 'All screens') : T(ms.length + ' telas', ms.length + ' screens') });
+  // a miniatura de "Todas as telas": as miniaturas de cada monitor, cada uma no lugar dela
+  const mesaEmImagem = async (ms) => {
+    try {
+      const x0 = Math.min(...ms.map((m) => m.x)), y0 = Math.min(...ms.map((m) => m.y));
+      const W = Math.max(...ms.map((m) => m.x + m.w)) - x0, H = Math.max(...ms.map((m) => m.y + m.h)) - y0, e = Math.min(320 / W, 180 / H);
+      const cv = document.createElement('canvas'); cv.width = 320; cv.height = 180;
+      const cx = cv.getContext('2d'), ox = (320 - W * e) / 2, oy = (180 - H * e) / 2;
+      cx.fillStyle = '#000'; cx.fillRect(0, 0, 320, 180);
+      for (const m of ms) {
+        if (!m.thumb) continue;
+        const im = new Image(); im.src = m.thumb; await im.decode();
+        cx.drawImage(im, ox + (m.x - x0) * e + 1, oy + (m.y - y0) * e + 1, Math.max(1, m.w * e - 2), Math.max(1, m.h * e - 2));
+      }
+      return cv.toDataURL('image/jpeg', 0.85);
+    } catch (_) { return ms[0].thumb || ''; }
+  };
+  U.monitores = async () => {
+    if (!A.plat.desktop || !window.aero || !window.aero.monitores || (await A.portalPC())) return [];
+    const l = await window.aero.monitores().catch(() => []);
+    U._nMonitores = l.length;
+    return l;
+  };
+  U.telasMarcadas = async () => {
+    const ids = A.cfg.v.host.monitores || []; if (!ids.length) return null;
+    const l = await U.monitores(), ms = l.filter((m) => ids.includes(m.display));
+    return ms.length ? fonteDasTelas(ms) : null; // a tela marcada não existe mais (monitor desligado): pergunta como sempre
+  };
+  // A seção "Telas" dos menus de compartilhar: a mesa em miniatura, cada monitor no lugar dele; clicar marca/desmarca.
+  // Nenhuma marcada = o Aero pergunta o que mostrar toda vez (como antes). Só aparece com 2 ou mais monitores.
+  U.secaoMonitores = ({ titulo, aoMudar } = {}) => {
+    const caixa = h('div', { class: 'col', estilo: { gap: '8px', display: 'none' } });
+    U.monitores().then((l) => {
+      if (l.length < 2) return;
+      const cfg = A.cfg.v.host;
+      const x0 = Math.min(...l.map((m) => m.x)), y0 = Math.min(...l.map((m) => m.y));
+      const W = Math.max(...l.map((m) => m.x + m.w)) - x0, H = Math.max(...l.map((m) => m.y + m.h)) - y0;
+      const mesa = h('div', { class: 'mesa-telas', estilo: { 'aspect-ratio': W + ' / ' + H, width: 'min(100%, ' + Math.round(150 * W / H) + 'px)' } });
+      const desc = h('div', { class: 'peq suave' });
+      const marcadas = () => (cfg.monitores || []).filter((id) => l.some((m) => m.display === id));
+      const pintar = () => {
+        const sel = marcadas();
+        [...mesa.children].forEach((b) => b.classList.toggle('on', sel.includes(b.dataset.id)));
+        todas.classList.toggle('on', sel.length === l.length); perguntar.classList.toggle('on', !sel.length);
+        desc.textContent = !sel.length ? T('Nenhuma marcada: o Aero pergunta o que mostrar toda vez.', 'None selected: Aero asks what to show every time.')
+          : sel.length === 1 ? T('Mostra só esta tela, sem perguntar.', 'Shows only this screen, without asking.')
+          : T('As telas marcadas vão juntas, numa imagem só, do jeito que ficam na sua mesa.', 'The selected screens go together as one image, laid out like your desk.');
+      };
+      const salvar = (ids) => { cfg.monitores = ids; A.cfg.salvar(); pintar(); if (aoMudar) aoMudar(); };
+      l.forEach((m, i) => mesa.append(h('button', { type: 'button', class: 'mesa-tela', 'data-id': m.display, title: m.nome,
+        estilo: { left: ((m.x - x0) / W * 100) + '%', top: ((m.y - y0) / H * 100) + '%', width: (m.w / W * 100) + '%', height: (m.h / H * 100) + '%' },
+        onclick: () => { const sel = marcadas(); salvar(sel.includes(m.display) ? sel.filter((x) => x !== m.display) : [...sel, m.display]); } },
+        m.thumb ? h('img', { src: m.thumb, alt: '' }) : null, h('span', {}, String(i + 1)))));
+      const todas = h('button', { type: 'button', class: 'chip-tela', onclick: () => salvar(l.map((m) => m.display)) }, T('Todas', 'All'));
+      const perguntar = h('button', { type: 'button', class: 'chip-tela', onclick: () => salvar([]) }, T('Perguntar sempre', 'Always ask'));
+      caixa.append(...(titulo ? [titulo] : []), mesa, h('div', { class: 'linha', estilo: { gap: '6px', 'flex-wrap': 'wrap' } }, todas, perguntar), desc);
+      caixa.style.display = '';
+      pintar();
+    });
+    return caixa;
+  };
+  // perguntar: o seletor abre mesmo com telas marcadas ("Trocar tela ou janela")
+  U.escolherFonte = async ({ perguntar } = {}) => {
     if (!A.plat.desktop || !window.aero.fontes) return { id: null, nome: T('Tela principal', 'Main screen') };
     // Linux com Wayland (KDE Plasma, GNOME): o seletor do SISTEMA (portal) é o único; o Aero não abre outro por cima
     if (await A.portalPC()) return { id: null, nome: T('Escolhido no seletor do sistema', 'Chosen in the system picker'), portal: true };
-    const lista = await window.aero.fontes();
+    if (!perguntar) { const ja = await U.telasMarcadas().catch(() => null); if (ja) return ja; }
+    const [lista, mons] = await Promise.all([window.aero.fontes(), U.monitores().catch(() => [])]);
+    // com 2 ou mais monitores, a primeira opção é "Todas as telas" (juntas numa imagem só)
+    if (mons.length >= 2) lista.unshift({ ...fonteDasTelas(mons), thumb: await mesaEmImagem(mons) });
     return new Promise((ok) => {
       const grade = h('div', { class: 'grade', estilo: { 'grid-template-columns': 'repeat(auto-fill, minmax(190px, 1fr))' } });
       let escolhido = false;

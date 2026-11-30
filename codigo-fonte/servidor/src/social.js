@@ -370,9 +370,19 @@ export class Social {
   async perfisSalvos(conta, b) {
     const max = limitesDe(conta).modelos || 0, lista = conta.perfis = Array.isArray(conta.perfis) ? conta.perfis.slice(0, 5) : [];
     const i = Math.round(+b.i);
-    if (b.acao === 'listar') return resposta({ ok: true, max, perfis: lista.map((x) => x && { nome: x.nome, quando: x.quando }) });
+    // (1.0.7) a prévia de cada espaço: as cores do cartão, o estilo do nome e se tem foto/banner guardados (as imagens vêm por perfil-salvo-img)
+    const previa = (x) => { const d = x.dados || {}, im = x.img || {}; return { cor1: d.cor1, cor2: d.cor2, fundo1: d.fundo1, fundo2: d.fundo2, nm: d.nm, bio: typeof d.bio === 'string' ? d.bio.slice(0, 80) : '', a: im.a ? 1 : 0, bn: im.bn ? 1 : 0 }; };
+    const listar = () => lista.map((x) => x && { nome: x.nome, quando: x.quando, ...previa(x) });
+    if (b.acao === 'listar') return resposta({ ok: true, max, perfis: listar() });
     if (!max) return erro('Os perfis salvos são do Supporter.');
     if (!(i >= 0 && i < max)) return erro('Esse espaço não existe.');
+    if (b.acao === 'renomear') {
+      if (!lista[i]) return erro('Esse espaço está vazio.');
+      const nome = txt(String(b.nome || ''), 30).trim(); if (!nome) return erro('Escreva um nome.');
+      lista[i].nome = nome;
+      await this.st.put('c:' + conta.id, conta);
+      return resposta({ ok: true, max, perfis: listar() });
+    }
     if (b.acao === 'salvar') {
       const e = conta.extra || {}, dados = {};
       for (const k of [...PERFIL_MODELO, ...PERFIL_MODELO_X]) if (e[k] !== undefined) dados[k] = structuredClone(e[k]); // cópia: o espaço não muda junto com o perfil
@@ -413,7 +423,7 @@ export class Social {
     for (let k = 0; k < max; k++) if (lista[k] === undefined) lista[k] = null;
     await this.st.put('c:' + conta.id, conta);
     if (b.acao === 'usar') await this.hub.mudou([conta.id, ...Object.keys(conta.amigos)]);
-    return resposta({ ok: true, max, perfis: lista.map((x) => x && { nome: x.nome, quando: x.quando }), extra: conta.extra });
+    return resposta({ ok: true, max, perfis: listar(), extra: conta.extra });
   }
   async salvarBanner(conta, b) {
     const d = typeof b.dados === 'string' ? b.dados : '';
@@ -622,7 +632,8 @@ export class Social {
       // (1.0.3) não perturbe ou status com "sem notificações": só quem a pessoa escolheu em "quem pode passar" chega ao celular
       const passa = !!(c.prefs && c.prefs.v && Array.isArray(c.prefs.v.npExclusivos) && c.prefs.v.npExclusivos.includes(eu.codigo));
       const quieto = (c.status === 'ocupado' || !!(c.stc && c.stc.sn)) && !passa;
-      if (!bl && !r.mudo && !quieto && !juntos) await this.hub.push.avisar(id, { cid: cv.id, de: eu.nome || '', cod: eu.codigo, av: eu.av, g: cv.tipo === 'dm' ? '' : (cv.nome || '') }).catch(() => {}); // (0.9.1) push
+      const mudoPai = !!(cv.pai && c.convs[cv.pai] && c.convs[cv.pai].mudo); // (1.0.7) grupo silenciado: os chats de dentro dele também
+      if (!bl && !r.mudo && !mudoPai && !quieto && !juntos) await this.hub.push.avisar(id, { cid: cv.id, de: eu.nome || '', cod: eu.codigo, av: eu.av, g: cv.tipo === 'dm' ? '' : (cv.nome || '') }).catch(() => {}); // (0.9.1) push
       if (mudou) await this.st.put('c:' + id, c);
     }
     this.avisar([conta.id], { tipo: 'conv-msg', cid: cv.id, msg: { ...msg, de: eu.codigo }, nome: cv.nome || '', deNome: eu.nome });
@@ -1106,7 +1117,7 @@ export class Social {
     const c = cv.cham; if (!c || !c.quem) return;
     // (1.0.0) conexão que parou de responder ao "ping" (o app manda um a cada 15 s) não conta: o celular que descarregou some sem fechar
     // a conexão, e ela ficava "aberta" no servidor por muito tempo. A chamada mostrava a pessoa lá dentro e ligar de novo caía nela
-    const respondendo = (w) => { try { const t = this.hub.ctx.getWebSocketAutoResponseTimestamp(w); return !t || Date.now() - t.getTime() < 90000; } catch (_) { return true; } };
+    const respondendo = (w) => { try { const t = this.hub.ctx.getWebSocketAutoResponseTimestamp(w); return !t || Date.now() - t.getTime() < 200000; } catch (_) { return true; } }; // (1.0.7) 200 s: o celular com o app em segundo plano só manda o ping ~1x por minuto
     const vivos = (contaId) => new Set(this.hub.ctx.getWebSockets('c:' + contaId).filter(respondendo).map((w) => { try { return (w.deserializeAttachment() || {}).dev; } catch (_) { return null; } }).filter(Boolean));
     let mudou = false;
     for (const [contaId, devs] of Object.entries(c.quem)) {
@@ -1115,7 +1126,8 @@ export class Social {
       if (ficam.length !== devs.length) { mudou = true; for (const d of devs) if (!v.has(d)) await this.st.delete('chdev:' + d); if (ficam.length) c.quem[contaId] = ficam; else delete c.quem[contaId]; }
     }
     if (!mudou) return;
-    if (!Object.keys(c.quem).length) { const atendida = Object.keys(c.contas || {}).length >= 2; delete cv.cham; await this.msgSistema(cv, c.por, atendida ? { tipo: 'chamada-fim', dur: Date.now() - c.inicio } : { tipo: 'chamada-perdida' }); }
+    // (1.0.7) a chamada acabou quando o último caiu (a hora guardada), não agora: senão contava o tempo até alguém abrir a conversa
+    if (!Object.keys(c.quem).length) { const atendida = Object.keys(c.contas || {}).length >= 2, quedas = Object.values(c.caiu || {}).filter((t) => t > c.inicio), fim = quedas.length ? Math.max(...quedas) : Date.now(); delete cv.cham; await this.msgSistema(cv, c.por, atendida ? { tipo: 'chamada-fim', dur: Math.max(0, fim - c.inicio) } : { tipo: 'chamada-perdida' }); }
     else await this.st.put('cv:' + cv.id, cv);
     // (0.9.0) todos da conversa ficam sabendo (antes só quem pedisse a lista de novo via que a chamada tinha acabado)
     this.avisar(Object.keys(cv.membros), { tipo: 'chamada-estado', cid: cv.id, cham: cv.cham && Object.keys(cv.cham.quem || {}).length ? await this.chamadaPublica(cv) : null });
@@ -1171,7 +1183,21 @@ export class Social {
     const cid = await this.get('chdev:' + dev); if (!cid) return;
     const cv = await this.get('cv:' + cid); if (!cv) { await this.st.delete('chdev:' + dev); return; }
     const c = cv.cham; if (!c || !c.quem || !(c.quem[contaId] || []).includes(dev)) return;
-    c.caiu = c.caiu || {}; c.caiu[dev] = Date.now(); await this.st.put('cv:' + cv.id, cv);
+    c.caiu = c.caiu || {}; c.caiu[dev] = Date.now(); await this.st.put({ ['cv:' + cv.id]: cv, ['chpoda:' + cv.id]: Date.now() + 27000 });
+    // (1.0.7) o servidor confere sozinho quando os 25 s acabam. Antes só conferia quando alguém abria a conversa: quem fechou o app
+    // ficava "na chamada" até o dia seguinte, e a chamada terminava contando 18 horas
+    await this.hub.agendarAlarme(Date.now() + 27000);
+  }
+  // (1.0.7) o alarme do servidor: encerra as chamadas de quem caiu e não voltou. Devolve quando é a próxima conferência (ou 0)
+  async conferirChamadas() {
+    const agora = Date.now(); let prox = 0;
+    const lista = await this.st.list({ prefix: 'chpoda:', limit: 200 });
+    for (const [k, quando] of lista) {
+      if (quando > agora) { prox = prox ? Math.min(prox, quando) : quando; continue; }
+      await this.st.delete(k);
+      try { const cv = await this.get('cv:' + k.slice(7)); if (cv && cv.cham) await this.podarChamada(cv); } catch (_) { /* ok */ }
+    }
+    return prox;
   }
 
   // "Fulano está digitando…": só para quem está na conversa (menos a própria conta), no máximo 1 aviso a cada 2 s

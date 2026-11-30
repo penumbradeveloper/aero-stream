@@ -533,6 +533,32 @@ handle('escolher-fonte', async (id) => {
   }
 });
 
+// (1.0.7) os monitores, para "quais telas mostrar" (uma, duas, todas): o id da captura de cada um, o nome e onde fica na mesa
+handle('monitores', async () => {
+  if (usaPortal) return []; // Wayland: o seletor do sistema escolhe
+  try {
+    const fontes = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 240, height: 135 }, fetchWindowIcons: false });
+    const principal = String(screen.getPrimaryDisplay().id), telas = screen.getAllDisplays();
+    const l = [];
+    for (const f of fontes) {
+      const d = telas.find((x) => String(x.id) === f.display_id); if (!d) continue;
+      l.push({ id: f.id, display: String(d.id), principal: f.display_id === principal, x: d.bounds.x, y: d.bounds.y, w: d.bounds.width, h: d.bounds.height, thumb: f.thumbnail.isEmpty() ? '' : f.thumbnail.toDataURL() });
+    }
+    l.sort((a, b) => a.x - b.x || a.y - b.y);
+    l.forEach((m, i) => { m.nome = `Tela ${i + 1} (${m.w}x${m.h})${m.principal ? ' *' : ''}`; });
+    return l;
+  } catch (e) { return []; }
+});
+// várias telas juntas numa imagem só: o mouse "absoluto" de quem controla cobre a área de todas elas
+handle('escolher-monitores', (ids) => {
+  const telas = screen.getAllDisplays(), set = new Set((Array.isArray(ids) ? ids : []).map(String));
+  const ds = telas.filter((d) => set.has(String(d.id)));
+  if (ds.length < 2) return false;
+  const uniao = (rs) => { const x0 = Math.min(...rs.map((r) => r.x)), y0 = Math.min(...rs.map((r) => r.y)); return { x: x0, y: y0, width: Math.max(...rs.map((r) => r.x + r.width)) - x0, height: Math.max(...rs.map((r) => r.y + r.height)) - y0 }; };
+  displayEscolhido = { id: ds[0].id, bounds: uniao(ds.map((d) => d.bounds)), pixels: uniao(ds.map((d) => emPixels(d.bounds))) };
+  return true;
+});
+
 // Tudo que ajuda a entender um problema (vai no "relatório de diagnóstico")
 let vaapiCache = null;
 const sondarVaapi = () => (vaapiCache && Date.now() - vaapiCache.t < 60000 ? vaapiCache.p : (vaapiCache = { t: Date.now(), p: vaapi.sondar() }).p);
@@ -969,7 +995,7 @@ const emPixels = (r) => { // do tamanho "lógico" do Electron para pixels reais 
   try { if (typeof screen.dipToScreenRect === 'function') { const x = screen.dipToScreenRect(null, r); if (x && x.width) return x; } } catch (e) { /* usa como está */ }
   return r;
 };
-const regiaoDaTela = () => { const d = displayEscolhido || screen.getPrimaryDisplay(); const r = emPixels(d.bounds); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
+const regiaoDaTela = () => { const d = displayEscolhido || screen.getPrimaryDisplay(); const r = d.pixels || emPixels(d.bounds); return { x: r.x, y: r.y, w: r.width, h: r.height }; };
 const areaDeTodas = () => {
   const rs = screen.getAllDisplays().map((d) => emPixels(d.bounds));
   const x0 = Math.min(...rs.map((r) => r.x)), y0 = Math.min(...rs.map((r) => r.y)), x1 = Math.max(...rs.map((r) => r.x + r.width)), y1 = Math.max(...rs.map((r) => r.y + r.height));

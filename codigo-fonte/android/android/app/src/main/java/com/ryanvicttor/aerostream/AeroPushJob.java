@@ -127,7 +127,10 @@ public class AeroPushJob extends JobService {
             qtd.put(cid, (qtd.containsKey(cid) ? qtd.get(cid) : 0) + 1);
         }
         boolean en = !Locale.getDefault().getLanguage().equals("pt");
+        long agora = System.currentTimeMillis();
         for (Map.Entry<String, JSONObject> e : ult.entrySet()) {
+            Long ja = AeroNotif.avisadas.get(e.getKey());
+            if (ja != null && agora - ja < 180000) continue; // o app (no fundo) já mostrou esta conversa
             JSONObject x = e.getValue();
             int n = qtd.get(e.getKey());
             String g = x.optString("g", ""), de = x.optString("de", "Aero");

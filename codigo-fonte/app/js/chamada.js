@@ -459,7 +459,11 @@
       if (!ch || !ch.pares.has(par.chave)) return;
       if (pc.connectionState === 'connected') {
         clearTimeout(par.conectarT); clearTimeout(par.caiuT); clearInterval(par.reT); par.reT = 0;
-        if (par.caiuDesde) A.log.info('chamada: reconectou com', par.codigo, 'em', Math.round((Date.now() - par.caiuDesde) / 1000) + ' s');
+        if (par.caiuDesde) {
+          A.log.info('chamada: reconectou com', par.codigo, 'em', Math.round((Date.now() - par.caiuDesde) / 1000) + ' s');
+          // (1.0.7) a tela de quem compartilha volta na hora: pede um quadro inteiro já (sem ele a imagem ficava parada até o próximo)
+          if (par.tela) setTimeout(() => { if (ch && ch.pares.get(par.chave) === par) { par.pediuQuadro = Date.now(); pedirQuadro(par, 'tela', par.rxJogo || (par.tr && par.tr.tela)); } }, 250);
+        }
         par.caiuDesde = 0; par.refez = false;
         if (ch.saindo) { ch.saindo = false; pararToque(); }
         if (!par.anunciado) { par.anunciado = true; if (!ch.anunciados) ch.anunciados = new Set(); if (!ch.anunciados.has(par.codigo)) { ch.anunciados.add(par.codigo); A.som.tocar(A.extras ? A.extras.somEntrou(par.codigo) : 'cham-entrou'); } } // (0.7.0) outra pessoa entrou
@@ -494,12 +498,13 @@
       if (!ch || ch.pares.get(par.chave) !== par || par.pc.connectionState === 'connected') { clearInterval(par.reT); par.reT = 0; return; }
       const t = Date.now() - par.caiuDesde;
       if (t > 120000) { clearInterval(par.reT); par.reT = 0; removerPar(par); vigiarSozinho(); return; }
-      if (t > 12000 && !par.refez) { refazerPar(par); return; }
+      if (t > 10000 && !par.refez) { refazerPar(par); return; }
       if (par.pc.signalingState === 'stable') ofertar(par, true).catch(() => {});
       sinal(par.codigo, par.dev, { t: 'reconectar' }); // o outro lado também tenta (quem conseguir primeiro, vale)
     };
-    clearTimeout(par.caiuT); par.caiuT = setTimeout(tentar, 2000);
-    clearInterval(par.reT); par.reT = setInterval(tentar, 5000);
+    // (1.0.7) começa na hora e tenta a cada 3 s (antes 2 s parado e depois a cada 5 s)
+    clearTimeout(par.caiuT); par.caiuT = setTimeout(tentar, 150);
+    clearInterval(par.reT); par.reT = setInterval(tentar, 3000);
   }
   // refaz a conexão do zero com essa pessoa: a velha fecha e o "entrar" pede ao outro lado uma conexão nova (o som e a imagem voltam sozinhos)
   function refazerPar(par) {
@@ -511,6 +516,31 @@
     sinal(codigo, dev, { t: 'entrar', ...meuEstado() });
     vigiarSozinho();
   }
+  // (1.0.7) a voz parou de chegar com a conexão ainda "ligada" (a internet oscilou, o celular trocou de antena ou de Wi-Fi): o navegador só
+  // percebe depois de 5 a 10 s, e era esse o "a voz trava e volta uns 5 s depois". A voz chega sempre (~50 pacotes por segundo, até com o
+  // microfone mudo), então 2 s sem nenhum pacote já é queda: refaz o caminho na hora (o caminho velho segue valendo até o novo ficar pronto)
+  function vozParada(par, aud) {
+    if (aud < 0 || !par.anunciado) return;
+    par.audParado = par.audAnt != null && aud === par.audAnt && aud > 0 ? (par.audParado || 0) + 1 : 0;
+    par.audAnt = aud;
+    if (par.audParado < 2 || par.caiuDesde || Date.now() - (par.reinicioRapido || 0) < 6000) return;
+    par.reinicioRapido = Date.now();
+    A.log.aviso('chamada: a voz de', par.codigo, 'parou de chegar: refazendo o caminho');
+    if (par.pc.signalingState === 'stable') ofertar(par, true).catch(() => {});
+    sinal(par.codigo, par.dev, { t: 'reconectar' });
+  }
+  // (1.0.7) a rede do aparelho mudou (Wi-Fi <-> dados, voltou a internet): o caminho velho morreu. Refaz já, sem esperar o navegador notar
+  const redeMudou = () => {
+    if (!ch) return;
+    for (const par of ch.pares.values()) {
+      if (!par.anunciado || Date.now() - (par.reinicioRapido || 0) < 2500) continue;
+      par.reinicioRapido = Date.now();
+      if (par.pc.signalingState === 'stable') ofertar(par, true).catch(() => {});
+      sinal(par.codigo, par.dev, { t: 'reconectar' });
+    }
+  };
+  addEventListener('online', () => setTimeout(redeMudou, 300));
+  try { if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener('change', () => setTimeout(redeMudou, 300)); } catch (_) { /* ok */ }
   CH._recuperar = recuperar; CH._paresReais = () => (ch ? [...ch.pares.values()] : []); // para os testes
 
   // o som dos amigos vai pelo mesmo caminho da sala (volume geral, vozes, transmissões e saída escolhida)
@@ -862,8 +892,9 @@
     const U = A.ui, cfg = A.cfg.v.host;
     const corpo = h('div', { class: 'col', estilo: { gap: '10px' } },
       h('div', { class: 'linha' }, h('i', { class: 'pt-estado' + (ch && ch.tela ? ' on' : '') }), h('b', {}, ch && ch.tela ? T('Compartilhando agora', 'Sharing now') : T('Você não está compartilhando', 'You are not sharing'))),
-      U.btn(ch && ch.tela ? T('Trocar tela ou janela', 'Switch screen or window') : T('Compartilhar agora', 'Share now'), { icone: ch && ch.tela ? 'atualizar' : 'enviarTela', onclick: async () => { pop.fechar(); if (ch && ch.tela) pararTela(); await CH.tela(); } }),
+      U.btn(ch && ch.tela ? T('Trocar tela ou janela', 'Switch screen or window') : T('Compartilhar agora', 'Share now'), { icone: ch && ch.tela ? 'atualizar' : 'enviarTela', onclick: async () => { pop.fechar(); if (ch && ch.tela) { const f = A.plat.desktop ? await A.ui.escolherFonte({ perguntar: true }) : { id: null }; if (!f || !ch) return; pararTela(); await CH.tela(f); return; } await CH.tela(); } }),
       ch && ch.tela ? U.btn(T('Parar de compartilhar', 'Stop sharing'), { icone: 'parar', tipo: 'perigo', onclick: () => { pop.fechar(); pararTela(); } }) : null,
+      U.secaoMonitores({ titulo: h('div', { class: 'pop-sec' }, h('b', {}, T('Telas', 'Screens')), h('span', { class: 'peq suave' }, T('quais mostrar', 'which to show'))) }),
       h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', {}, T('Enviar o som do computador', 'Send computer sound')), h('div', { class: 'peq suave' }, T('Vídeos e jogos com som (sem o som do próprio Aero).', 'Videos and games with sound (without Aero\'s own sound).'))), U.chave(cfg.audio !== false, (v) => { cfg.audio = v; A.cfg.salvar(); refazerSom(); })),
       // (0.6.2) as mesmas escolhas de som da sala, aqui na setinha da tela: sem o som do Aero (padrão, evita eco) e sem o do Discord
       h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', {}, T('Não captar o som do Aero', 'Do not capture Aero sound')), h('div', { class: 'peq suave' }, T('Ninguém ouve a própria voz de volta.', 'Nobody hears their own voice back.'))), U.chave(S().semAero(), (v) => { cfg.semEcoAero = v; A.cfg.salvar(); refazerSom(); })),
@@ -1015,6 +1046,11 @@
     const ic = b.querySelector('.ic'); if (ic) ic.replaceWith(A.icone(on ? 'vivaVoz' : 'telefone', +(ic.getAttribute('width') || 20)));
   };
   CH.botaoViva = (criar) => { if (!vivaPlugin()) return null; const b = criar('vivaVoz', '', () => CH.vivaVoz(!vivaLigado())); b.classList.add('cham-viva'); CH.pintarViva(b); return b; };
+  // (1.0.7) celular: a chamada continua com o Aero em segundo plano (o Android congelava o app e a pessoa caía ao abrir outra coisa).
+  // Liga depois do microfone (o Android 14 só deixa segurar o microfone em segundo plano com a permissão já dada)
+  const fundoCel = (on) => { const N = vivaPlugin(); if (!N || !N.emChamada) return; try { Promise.resolve(N.emChamada({ on: !!on, titulo: on ? T('Em chamada no Aero', 'In an Aero call') : '' })).catch(() => {}); } catch (e) { /* ok */ } };
+  A.evt.on('chamada:entrou', () => { [400, 3000].forEach((t) => setTimeout(() => { if (ch) fundoCel(true); }, t)); });
+  A.evt.on('chamada:fim', () => fundoCel(false));
   A.evt.on('chamada:entrou', () => { if (!vivaPlugin()) return; [0, 900, 2500, 6000].forEach((t) => setTimeout(() => { if (ch) vivaAplicar(vivaLigado()); }, t)); });
   // (0.6.9) o servidor tirou um aparelho da chamada (o app dele fechou, a internet caiu): ele sai da tela na hora, com a tela compartilhada
   // dele (antes ficava a imagem parada por até 20 s, até a conexão direta desistir)
@@ -1189,7 +1225,9 @@
     let melhor = 0; const pesado = (sinalN++ & 1) === 0;
     for (const par of ch.pares.values()) {
       if (par.pc.connectionState !== 'connected') continue;
-      try { const r = await par.pc.getStats(); r.forEach((x) => { if (x.type === 'candidate-pair' && x.nominated && x.currentRoundTripTime != null) par.rtt = x.currentRoundTripTime * 1000; }); } catch (_) { /* ok */ }
+      let aud = -1;
+      try { const r = await par.pc.getStats(); aud = 0; r.forEach((x) => { if (x.type === 'candidate-pair' && x.nominated && x.currentRoundTripTime != null) par.rtt = x.currentRoundTripTime * 1000; if (x.type === 'inbound-rtp' && x.kind === 'audio') aud += x.packetsReceived || 0; }); } catch (_) { /* ok */ }
+      vozParada(par, aud);
       if (pesado) { if (ch && ch.tela) prioridades(par); vigiarPerda(par); vigiarVerde(par); vigiarPreto(par); } // (só com a tela no ar, como antes)
       if (par.rtt && (!melhor || par.rtt < melhor)) melhor = par.rtt;
     }

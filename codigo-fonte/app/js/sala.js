@@ -214,16 +214,24 @@
     pc.onconnectionstatechange = () => {
       emit('conexao', { id, estado: pc.connectionState });
       clearTimeout(peer.oscila);
-      if (pc.connectionState === 'connected') { clearTimeout(peer.vigia); S.refeitos[id] = 0; }
+      if (pc.connectionState === 'connected') {
+        clearTimeout(peer.vigia); clearInterval(peer.reIce); peer.reIce = 0; S.refeitos[id] = 0;
+        // (1.0.7) voltou depois de cair: o que foi medido durante a queda não vale. Solta os limites dessa pessoa (o WebRTC volta a subir até
+        // o que a internet dela aguenta) e manda um quadro inteiro na hora, em vez de a imagem ficar parada esperando
+        if (peer.caiuEm) { A.log.info('conexão voltou com', id, 'em', Math.round((Date.now() - peer.caiuEm) / 1000) + ' s'); peer.caiuEm = 0; peer.voltouEm = Date.now(); peer.freio = 1; peer.bandaTeto = 0; peer.bandaMenor = 0; peer.atrasoN = 0; peer.mandouQuadro = 0; aplicarQualidade(peer); if (S.local.tela) quadroInteiro(peer); }
+      }
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') { if (!peer.caiuEm) peer.caiuEm = Date.now(); }
       if (pc.connectionState === 'failed') { try { pc.restartIce(); } catch (e) { /* sem suporte */ } }
       // "disconnected" costuma ser uma rota oscilando (outro continente, Wi-Fi fraco). Se não voltar sozinho em poucos segundos, renegocia
       // a rota (ICE restart) SEM derrubar o vídeo: quem puxa a conexão tenta primeiro, o outro lado depois, para não brigarem.
+      // (1.0.7) mais rápido (1 s / 2,5 s, antes 3,5 s / 7 s) e tenta de novo a cada 4 s enquanto não voltar: qualquer fiapo de internet já reconecta
       if (pc.connectionState === 'disconnected') {
-        peer.oscila = setTimeout(() => {
-          if (S.peers.get(id) !== peer || pc.connectionState !== 'disconnected') return;
+        const refazer = () => {
+          if (S.peers.get(id) !== peer || pc.connectionState === 'connected' || pc.connectionState === 'closed') { clearInterval(peer.reIce); peer.reIce = 0; return; }
           A.log.aviso('conexão oscilando: renegociando a rota', id);
           try { pc.restartIce(); } catch (e) { /* sem suporte */ }
-        }, peer.polite ? 7000 : 3500);
+        };
+        peer.oscila = setTimeout(() => { refazer(); clearInterval(peer.reIce); peer.reIce = setInterval(refazer, 4000); }, peer.polite ? 2500 : 1000);
       }
     };
     pc.onsignalingstatechange = () => { A.log.info('signaling', id, pc.signalingState); if (pc.signalingState === 'stable') aplicarQualidade(peer); };
@@ -364,7 +372,7 @@
 
   function fecharPeer(id) {
     const p = S.peers.get(id); if (!p) return;
-    clearTimeout(p.vigia); clearTimeout(p.oscila);
+    clearTimeout(p.vigia); clearTimeout(p.oscila); clearInterval(p.reIce);
     S.peers.delete(id);
     if (A.kms) for (const s of p.senders.values()) A.kms.soltarSender(s); // (0.7.6) a transformação da captura direta sai junto (antes ficava pedindo quadro inteiro à placa)
     p.pc.onconnectionstatechange = null; p.pc.onnegotiationneeded = null; p.pc.ontrack = null;
@@ -467,8 +475,53 @@
     vt.applyConstraints({ ...tam, frameRate: { min: Math.min(p.fps, 60), ideal: p.fps, max: p.fps } })
       .catch(() => vt.applyConstraints({ ...tam, frameRate: { ideal: p.fps, max: p.fps } }).catch(() => {}));
   }
+  // (1.0.7) várias telas numa imagem só, cada uma no lugar em que fica na mesa. Captura cada monitor (o som só no primeiro) e desenha
+  // tudo num quadro do tamanho da área de todas (sem passar de 4096x2304 nem do dobro de pixels da qualidade escolhida).
+  // É só o que sai daqui: a captura de cada tela continua a mesma, e quem assiste recebe uma imagem comum.
+  async function comporTelas({ fonte, preset, audio }) {
+    const ms = (fonte.monitores || []).filter((m) => m && m.id && m.w > 0 && m.h > 0);
+    if (ms.length < 2) return capturarTela({ fonteId: ms[0] && ms[0].id, fonte: ms[0] ? { id: ms[0].id, nome: ms[0].nome, tipo: 'tela' } : null, preset, audio });
+    const p = preset || { larg: 1920, alt: 1080, fps: 60 };
+    const x0 = Math.min(...ms.map((m) => m.x)), y0 = Math.min(...ms.map((m) => m.y));
+    const W = Math.max(...ms.map((m) => m.x + m.w)) - x0, H = Math.max(...ms.map((m) => m.y + m.h)) - y0;
+    const esc = Math.min(1, 4096 / W, 2304 / H, Math.sqrt((p.larg * p.alt * 2) / (W * H)));
+    const cw = Math.max(2, Math.round(W * esc / 2) * 2), ch = Math.max(2, Math.round(H * esc / 2) * 2);
+    const subs = [];
+    const parar = () => subs.forEach((x) => { try { x.st.getTracks().forEach((t) => t.stop()); } catch (_) {} try { x.v.srcObject = null; } catch (_) {} });
+    try {
+      for (let i = 0; i < ms.length; i++) {
+        const m = ms[i], w = Math.max(2, Math.round(m.w * esc)), h = Math.max(2, Math.round(m.h * esc));
+        // cada tela pede só o tamanho que ela ocupa no quadro final (a placa não trabalha à toa)
+        const st = await capturarTela({ fonteId: m.id, fonte: { id: m.id, nome: m.nome, tipo: 'tela' }, preset: { larg: Math.max(w, 320), alt: Math.max(h, 180), fps: p.fps }, audio: i === 0 && audio });
+        const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = new MediaStream(st.getVideoTracks());
+        v.play().catch(() => {});
+        subs.push({ st, v, x: Math.round((m.x - x0) * esc), y: Math.round((m.y - y0) * esc), w, h });
+      }
+    } catch (e) { parar(); throw e; }
+    if (window.aero && window.aero.escolherMonitores) { try { await window.aero.escolherMonitores(ms.map((m) => m.display)); } catch (_) {} }
+    const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
+    const cx = cv.getContext('2d', { alpha: false, desynchronized: true });
+    cx.fillStyle = '#000'; cx.fillRect(0, 0, cw, ch); cx.imageSmoothingQuality = 'high';
+    const desenhar = () => { for (const x of subs) if (x.v.readyState >= 2) { try { cx.drawImage(x.v, x.x, x.y, x.w, x.h); } catch (_) {} } };
+    const fps = Math.max(5, Math.min(60, p.fps || 30));
+    const timer = setInterval(desenhar, Math.round(1000 / fps));
+    const saida = cv.captureStream(fps), vt = saida.getVideoTracks()[0];
+    try { vt.contentHint = A.cfg.v.host.modo === 'jogo' ? 'motion' : 'detail'; } catch (_) {}
+    subs[0].st.getAudioTracks().forEach((t) => saida.addTrack(t));
+    const fim = () => { clearInterval(timer); parar(); };
+    const pararOrig = vt.stop.bind(vt);
+    vt.stop = () => { fim(); pararOrig(); };
+    // uma das telas sumiu (desligou o monitor, o sistema parou a captura): a imagem toda acaba, como numa tela só
+    subs.forEach((x) => x.st.getVideoTracks().forEach((t) => t.addEventListener('ended', () => { if (vt.readyState === 'live') { fim(); pararOrig(); vt.dispatchEvent(new Event('ended')); } })));
+    S.local.superficie = 'monitor';
+    S.local.fonte = fonte;
+    S.local.composta = true;
+    return saida;
+  }
   async function capturarTela({ fonteId, fonte, preset, audio, camera }) {
     const cfg = A.cfg.v.host;
+    if (fonte && fonte.tipo === 'monitores') return comporTelas({ fonte, preset, audio });
+    S.local.composta = false;
     if (camera) { // chamada de vídeo do Aero Talk: a câmera vai pelo mesmo caminho da tela
       const p = preset || { larg: 1280, alt: 720, fps: 30 };
       const st = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: p.larg }, height: { ideal: p.alt }, frameRate: { ideal: p.fps } }, audio: false });
@@ -576,7 +629,7 @@
     // (0.7.4) MODO JOGO no Linux: a imagem vem direto da placa (veja kms.js). Sem ela (não instalada, falhou), a captura normal de sempre
     // (0.7.13) só no modo jogo: a captura direta pega a tela inteira sem perguntar, e no Compartilhar a pessoa escolhe a tela ou a janela (seletor do sistema)
     let stream = null; S.local.kms = false;
-    if (!opts.camera && opts.modo === 'jogo' && !opts.semKms && !S._semKms && A.kms && (await A.kms.disponivel())) {
+    if (!opts.camera && opts.modo === 'jogo' && !opts.semKms && !(opts.fonte && opts.fonte.tipo === 'monitores') && !S._semKms && A.kms && (await A.kms.disponivel())) {
       S._kmsPedido = kmsPedido(opts.preset);
       stream = await A.kms.iniciar({ preset: S._kmsPedido }).catch((e) => { A.log.aviso('captura direta', e); return null; });
       if (stream) {
@@ -804,7 +857,7 @@
     // placa é uma só para todos e a sua transmissão nunca muda por causa de alguém)
     // (1.0.0) e nunca muito acima do que a internet dessa pessoa aguenta (o teto de 25 Mbps com 3 Mbps de internet enchia a fila: o codificador da
     // placa passa do alvo nas cenas que mexem). 30% de folga para o WebRTC ainda conseguir medir que a internet melhorou
-    const tetoBanda = peer.bandaTeto > 0 ? Math.max(1.2, (peer.bandaTeto * 1.3) / 1000) : 999;
+    const tetoBanda = peer.bandaTeto > 0 ? Math.max(1.5, (peer.bandaTeto * 1.5) / 1000) : 999; // (1.0.7) 50% de folga: a internet que melhorou é aproveitada mais rápido
     const taxa = Math.min(mbps, lim.mbps, peer.telaV && peer.telaV.c ? 8 : 999, tetoBanda) * (peer.freio || 1); // (freio: a fila na internet dessa pessoa, veja frearAtraso; celular: até 8 Mb/s)
     if (ik) return { fps, mbps: taxa, alt: altK };
     return { fps, mbps: taxa, alt: Math.min(peer.semPlaca ? Math.min(alt, 720) : alt, peer.altBanda || 99999, peer.decodAlt || 99999, altTela) };
@@ -1110,7 +1163,7 @@
     peer.limpoN = atraso < 50 ? (peer.limpoN || 0) + 1 : 0;
     const antes = peer.freio || 1; let novo = antes;
     if (peer.atrasoN >= (atraso > 300 ? 1 : 2) && Date.now() - (peer.freouEm || 0) >= 2000) { novo = Math.max(0.3, antes * 0.7); peer.freouEm = Date.now(); peer.atrasoN = 0; }
-    else if (antes < 1 && peer.limpoN >= 6) { novo = Math.min(1, antes * 1.15); peer.limpoN = 0; }
+    else if (antes < 1 && peer.limpoN >= 3) { novo = Math.min(1, antes * 1.25); peer.limpoN = 0; } // (1.0.7) devolve em ~15 s (antes ~50 s)
     if (novo === antes) return;
     if (antes === 1) A.log.info('fila na internet até', peer.id, rtt + ' ms (normal ' + Math.round(peer.rttBase) + ' ms): menos taxa só para essa pessoa');
     peer.freio = novo; aplicarQualidade(peer);
@@ -1399,7 +1452,8 @@
           // (0.7.6) o tamanho que a internet dessa pessoa aguenta sem pixelar (no mesmo fps), em qualquer modo. A estimativa do WebRTC começa baixa e
           // sobe nos primeiros segundos: só conta depois de 10 s. Desce depois de 6 s abaixo; sobe depois de 12 s com folga; no máximo 1 troca a cada 10 s
           { const ik = S.local.kms && (A.kms.info() || {}), base = ik || { alt: S.local.capAlt || 0, larg: S.local.capLarg || 0 };
-            if (base.alt && Date.now() - peer.criadoEm > 10000 && s.banda > 0) {
+            const instavel = peer.pc.connectionState !== 'connected' || Date.now() - (peer.voltouEm || 0) < 8000; // (1.0.7) caindo ou acabou de voltar: a medida não vale
+            if (base.alt && !instavel && Date.now() - peer.criadoEm > 10000 && s.banda > 0) {
               // (0.8.4) o tamanho que cabe é calculado com o fps que SAI de verdade (no máximo o escolhido, no mínimo 30): com o jogo rodando a 38 fps e a
               // conta feita para 120, cada quadro ganhava um terço dos bits que podia e a imagem caía para 360p com a internet sobrando
               const fpsEsc = (S.local.preset && S.local.preset.fps) || base.fps || 60, hist = !ik && S.local.capFpsHist, fpsReal = hist && hist.length >= 5 ? Math.max(...hist) : 0;
@@ -1440,7 +1494,7 @@
             }
           }
           e.env = s; e.impl = s.impl;
-          frearAtraso(peer, e.rtt);
+          if (peer.pc.connectionState === 'connected' && Date.now() - (peer.voltouEm || 0) >= 8000) frearAtraso(peer, e.rtt);
           estabilizar(peer, s);
           if (!envio || s.fps > envio.fps) envio = { ...s, peers: 0 };
         }

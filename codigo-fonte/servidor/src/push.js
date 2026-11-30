@@ -53,14 +53,42 @@ export class Push {
     return this._fcm;
   }
   // um toque vazio (k: 'n' = chegou mensagem, 'l' = leram em outro aparelho): o app pergunta as novidades com o token dele
+  // (1.0.7) o Google ocupado (429/5xx) ou o acesso vencido (401) ganha mais uma tentativa logo em seguida; antes o toque se perdia e o
+  // celular só ficava sabendo na checagem de 15 min. Devolve o que o Google respondeu (o teste da aba Desenvolvedor mostra)
   async fcmTocar(contaId, k, ap, tipo) {
-    try {
-      const a = await this.fcmAcesso(); if (!a) return;
-      const r = await fetch(`https://fcm.googleapis.com/v1/projects/${a.pid}/messages:send`, { method: 'POST', headers: { Authorization: 'Bearer ' + a.tk, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: { token: ap.f, data: { k: tipo }, android: { priority: tipo === 'n' ? 'HIGH' : 'NORMAL', ttl: tipo === 'n' ? '86400s' : '3600s', ...(tipo === 'l' ? { collapse_key: 'lidas' } : {}) } } }) });
-      if (r.status === 404 || r.status === 400) { const x = await this.st.get(k); if (x && x.f === ap.f) { delete x.f; await this.st.put(k, x); } } // o token morreu (app desinstalado)
-      else if (r.status === 401) this._fcm = null;
-    } catch (_) { /* fica a checagem de tempos em tempos */ }
+    let st = 0, det = '';
+    for (let tent = 0; tent < 3; tent++) {
+      try {
+        const a = await this.fcmAcesso(); if (!a) { this._fcmErro = 'sem-acesso'; return { st: 0, det: 'sem-acesso' }; }
+        const r = await fetch(`https://fcm.googleapis.com/v1/projects/${a.pid}/messages:send`, { method: 'POST', headers: { Authorization: 'Bearer ' + a.tk, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: { token: ap.f, data: { k: tipo }, android: { priority: tipo === 'n' ? 'HIGH' : 'NORMAL', ttl: tipo === 'n' ? '86400s' : '3600s', ...(tipo === 'l' ? { collapse_key: 'lidas' } : {}) } } }) });
+        st = r.status;
+        if (r.ok) { this._fcmErro = ''; return { st }; }
+        det = ((await r.text().catch(() => '')) || '').slice(0, 300);
+        if (st === 404 || (st === 400 && /registration|token/i.test(det)) || (st === 403 && /SENDER_ID_MISMATCH/.test(det))) { // o token morreu (app desinstalado, outro projeto)
+          const x = await this.st.get(k); if (x && x.f === ap.f) { delete x.f; await this.st.put(k, x); }
+          return { st, det };
+        }
+        if (st === 401) this._fcm = null;
+        else if (!(st === 429 || st >= 500)) break; // erro que não melhora tentando de novo
+      } catch (e) { det = String((e && e.message) || e); }
+      await new Promise((ok) => setTimeout(ok, 400 + tent * 900));
+    }
+    this._fcmErro = st + ' ' + det.slice(0, 120);
+    return { st, det };
+  }
+  // (1.0.7) o teste da aba Desenvolvedor: manda um toque (sem notificação nenhuma) para os aparelhos da conta e diz o que aconteceu
+  async teste(conta) {
+    const env = this.hub.env || {}, l = (await this.st.get('pd:' + conta.id)) || [], aparelhos = [];
+    const acesso = env.FCM_CONTA ? !!(await this.fcmAcesso().catch(() => null)) : false;
+    for (const k of l) {
+      const ap = await this.st.get(k); if (!ap) continue;
+      const ss = await this.st.get(ap.s);
+      const x = { tipo: ap.f ? 'android' : ap.w ? 'web' : 'android-sem-google', sessao: !!ss, fora: !!ap.fora, desde: ap.desde || 0 };
+      if (ap.f && acesso) Object.assign(x, await this.fcmTocar(conta.id, k, ap, 'l'));
+      aparelhos.push(x);
+    }
+    return resposta({ ok: true, segredo: !!env.FCM_CONTA, acesso, ultimoErro: this._fcmErro || '', aparelhos });
   }
 
   // rota sem login: o aparelho (ou o service worker) pergunta as novidades com o token de push dele

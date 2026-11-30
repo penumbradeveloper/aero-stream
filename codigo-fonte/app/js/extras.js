@@ -164,9 +164,23 @@
     if (tras.childNodes.length) el.prepend(tras);
     if (frente.childNodes.length) el.append(frente);
   };
+  // (1.0.7) a faixa da chamada no topo do chat (a chamada "pequena" que fica na conversa) com as mesmas cores e fundo da tela da chamada
+  X.pintarFaixaChamada = (el) => {
+    if (!el) return; const t = X.chamTela(), luz = cores(t.c), base = cores(t.f), img = typeof t.imagem === 'string' && t.imagem.startsWith('data:image/');
+    let f = img ? X.fundoChamada(t) : '';
+    if (!f && (luz.length || base.length)) { // as proporções da faixa (larga e baixa), com as cores da chamada
+      const c1 = luz[0] || '#1283c2', c2 = luz[1] || luz[0] || '#0a4f7e';
+      const fim1 = base[0] || `color-mix(in srgb, ${c2} 62%, #000)`, fim2 = base[1] || base[0] || `color-mix(in srgb, ${c2} 34%, #000)`;
+      f = `radial-gradient(ellipse 95% 80% at 50% -10%, color-mix(in srgb, ${c1} 72%, #fff) 0%, ${c1} 30%, ${fim1} 66%, ${fim2} 100%)`;
+    }
+    if (f) el.style.setProperty('--cham-fundo', f); else el.style.removeProperty('--cham-fundo');
+    el.classList.toggle('cham-tela-propria', !!f);
+    el.classList.toggle('cham-sem-bolhas', t.bolhas === false);
+  };
   let tSalvarTela = 0;
   const mudouTela = () => { clearTimeout(tSalvarTela); tSalvarTela = setTimeout(() => A.cfg.salvar(), 400); A.evt.emit('chamTela'); };
   A.evt.on('chamTela', () => document.querySelectorAll('.cham-janela').forEach((el) => X.pintarTelaChamada(el)));
+  A.evt.on('chamTela', () => document.querySelectorAll('.tk-cham-palco').forEach((el) => X.pintarFaixaChamada(el)));
   X.secaoChamada = () => {
     const U = A.ui, t = X.chamTela(); if (!Array.isArray(t.ac)) t.ac = [];
     const caixa = h('div', { class: 'col', estilo: { gap: '12px' } });
@@ -1201,7 +1215,13 @@
   };
   X.svgIcone = (id) => (DESENHOS[id] ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">${DESENHOS[id]()}</svg>` : '');
   X.iconeAtual = '';
-  X.desenharIcone = async (id, tam = 256) => {
+  // (1.0.7) as amostras (a grade de ícones das Configurações e da loja) usam o próprio desenho, sem passar por um canvas: converter cada um
+  // em PNG era mais da metade do tranco ao abrir as Configurações. O desenho é sempre o mesmo, então fica guardado
+  const svgUrl = new Map();
+  X.amostraIcone = (id) => { if (!svgUrl.has(id)) { const svg = X.svgIcone(id); svgUrl.set(id, svg ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg) : ''); } return svgUrl.get(id); };
+  const pngs = new Map();
+  X.desenharIcone = (id, tam = 256) => { const k = id + ':' + tam; if (!pngs.has(k)) pngs.set(k, desenharIcone0(id, tam).then((u) => { if (!u) pngs.delete(k); return u; })); return pngs.get(k); };
+  const desenharIcone0 = async (id, tam) => {
     const svg = X.svgIcone(id); if (!svg) return '';
     try {
       const img = await new Promise((ok, falha) => { const i = new Image(); i.onload = () => ok(i); i.onerror = falha; i.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); });
@@ -1290,7 +1310,6 @@
   // a seção nas Configurações > Aparência
   X.secaoApp = () => {
     const corpo = h('div', { class: 'col', estilo: { gap: '8px' } }), faixa = h('div', {});
-    const amostras = new Map();
     const pintar = () => {
       faixa.replaceChildren();
       const escolher = (chave, lista, depois) => (id) => {
@@ -1300,7 +1319,7 @@
       };
       corpo.replaceChildren(
         h('small', { class: 'suave' }, T('Ícone do Aero (janela e bandeja)', 'Aero icon (window and tray)')),
-        X.grade(X.ICONES, A.cfg.v.iconeApp || '', escolher('iconeApp', X.ICONES, X.aplicarIcone), { desenho: (id) => { const im = h('img', { class: 'px-ic-am', alt: '' }); const ja = amostras.get(id); if (ja) im.src = ja; else X.desenharIcone(id, 64).then((u) => { amostras.set(id, u); im.src = u; }); return im; } }),
+        X.grade(X.ICONES, A.cfg.v.iconeApp || '', escolher('iconeApp', X.ICONES, X.aplicarIcone), { desenho: (id) => { const im = h('img', { class: 'px-ic-am', alt: '' }); im.src = X.amostraIcone(id); return im; } }),
         h('small', { class: 'suave' }, T('Sons do app (cliques, avisos e menus)', 'App sounds (clicks, alerts and menus)')),
         X.grade(X.PACOTES, A.cfg.v.pacoteSons || '', escolher('pacoteSons', X.PACOTES, () => {}), { desenho: () => h('span', { class: 'px-op-amostra' }, '🎛️'), ouvir: (id) => { const pk = A.som.pacote; A.som.pacote = () => 'px-' + id; try { A.som.tocar('click'); setTimeout(() => { A.som.pacote = () => 'px-' + id; A.som.tocar('sucesso'); A.som.pacote = pk; }, 220); } finally { A.som.pacote = pk; } } }),
         faixa);

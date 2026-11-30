@@ -59,6 +59,8 @@ public class AeroNotif extends Plugin {
     private static final Map<String, ArrayList<String[]>> pilhas = new HashMap<>();
     private static final Map<String, Bitmap> fotos = new HashMap<>();
     static volatile boolean naTela = false;
+    // (1.0.7) as conversas que o próprio app acabou de avisar (com ele no fundo): o toque do Google que chega logo depois não mostra outra
+    static final java.util.concurrent.ConcurrentHashMap<String, Long> avisadas = new java.util.concurrent.ConcurrentHashMap<>();
 
     @Override
     protected void handleOnResume() {
@@ -103,6 +105,14 @@ public class AeroNotif extends Plugin {
                 w.setAttributes(lp);
             } catch (Exception e) { /* fica a tela cheia só dentro do app */ }
         });
+    }
+
+    // (1.0.7) a chamada segue com o app em segundo plano (AeroChamada): on=true ao entrar na chamada, on=false ao sair
+    @PluginMethod
+    public void emChamada(PluginCall call) {
+        if (Boolean.TRUE.equals(call.getBoolean("on", false))) AeroChamada.ligar(getContext(), call.getString("titulo", ""));
+        else AeroChamada.desligar(getContext());
+        call.resolve();
     }
 
     // (0.9.1) push com o app fechado: guarda o token de push deste aparelho e agenda a checagem em segundo plano (AeroPushJob)
@@ -232,6 +242,7 @@ public class AeroNotif extends Plugin {
         final String texto = call.getString("texto", "");
         final String icone = call.getString("icone", "");
         final String cid = call.getString("cid", "");
+        if (cid != null && !cid.isEmpty()) avisadas.put(cid, System.currentTimeMillis()); // (1.0.7) o push do Google não repete este aviso
         call.resolve();
         new Thread(() -> {
             try {

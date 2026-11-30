@@ -21,9 +21,12 @@ public class AeroPushAlarme extends BroadcastReceiver {
     static void agendar(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(AeroPushJob.PREFS, Context.MODE_PRIVATE);
         if (sp.getString("t", "").isEmpty()) return;
-        if (sp.getBoolean("fcm", false)) return; // (1.0.3) o push do Google avisa na hora: fica só a checagem de 15 min (economiza bateria)
         long fundo = sp.getLong("fundo", 0), agora = System.currentTimeMillis();
-        long espera = fundo > 0 && agora - fundo < JANELA ? RAPIDO : CALMO;
+        boolean logo = fundo > 0 && agora - fundo < JANELA;
+        // (1.0.3) o push do Google avisa na hora. (1.0.7) mesmo assim, na meia hora depois de sair do app fica uma conferência a cada 5 min:
+        // se o toque do Google se perder (rede do celular, economia de bateria da marca), a mensagem chega em minutos e não em 15+
+        if (sp.getBoolean("fcm", false) && !logo) return;
+        long espera = sp.getBoolean("fcm", false) ? 5 * 60 * 1000L : logo ? RAPIDO : CALMO;
         AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
         if (am == null) return;
         try { am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + espera, pi(ctx)); } catch (Exception e) { /* fica o agendamento de 15 min */ }

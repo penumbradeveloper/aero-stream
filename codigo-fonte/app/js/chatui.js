@@ -292,7 +292,9 @@
     if (anos < 10) return ha(anos, 'ano', 'anos', 'year');
     return ha(Math.floor(anos / 10), 'década', 'décadas', 'decade');
   };
-  const selo = (t) => h('span', { class: 'cx-hora', title: exata(t), dados: { t } }, quando(t));
+  // (1.0.7) a data completa só é escrita quando o mouse chega na hora (montar o texto longo de cada mensagem pesava ao abrir uma conversa)
+  const selo = (t) => h('span', { class: 'cx-hora', dados: { t } }, quando(t));
+  document.addEventListener('pointerover', (e) => { const x = e.target && e.target.closest && e.target.closest('.cx-hora[data-t], .cx-hora-lado[data-t]'); if (x && !x.title) x.title = exata(+x.dataset.t); }, { passive: true, capture: true });
   let diaVisto = new Date().toDateString();
   setInterval(() => { const dia = new Date().toDateString(); if (dia === diaVisto) return; diaVisto = dia; document.querySelectorAll('.cx-hora[data-t]').forEach((x) => { x.textContent = quando(+x.dataset.t); }); }, 60000); // chat aberto de um dia para o outro
 
@@ -1295,7 +1297,7 @@
     }
     function atualizarStatus() { for (const x of els.values()) { if (!x.el || !o.ehMeu(x.m)) continue; const st = x.el.querySelector('.cx-status'); if (st) pintarStatus(st, x.m); } }
     // (0.6.0) o chat fica sempre no fim: imagem, vídeo ou figurinha que termina de carregar empurra a conversa, e ela volta para baixo
-    let noFundo = true;
+    let noFundo = true, descerQ = 0;
     // rolagem parou (160 ms sem rolar): só aí arruma o que pesa (tirar as de cima, recompor o vão)
     let tRolando = 0;
     lista.addEventListener('scroll', () => { const resta = lista.scrollHeight - lista.scrollTop - lista.clientHeight;
@@ -1501,7 +1503,7 @@
       // (0.5.9-6) a foto (e o nome) abrem o mini perfil da pessoa, quando o chat sabe de quem é a conta
       const cod = o.perfilDe ? o.perfilDe(m) : null;
       const mini = (e) => { e.stopPropagation(); if (A.perfil && A.perfil.mini) A.perfil.mini(cod, e.currentTarget.closest('.cx-msg').querySelector('.cx-av-btn') || e.currentTarget); };
-      const av = junto ? h('span', { class: 'cx-av-vazio' }, h('time', { class: 'cx-hora-lado', title: exata(m.t), 'aria-hidden': 'true' }, hora(m.t))) : cod ? h('button', { type: 'button', class: 'cx-av-btn', tabindex: '-1', title: T('Ver perfil', 'View profile'), onclick: mini, onpointerenter: () => A.perfil && A.perfil.adiantar && A.perfil.adiantar(cod) }, U.avatar(o.avatar(m), 34)) : U.avatar(o.avatar(m), 34);
+      const av = junto ? h('span', { class: 'cx-av-vazio' }, h('time', { class: 'cx-hora-lado', dados: { t: m.t }, 'aria-hidden': 'true' }, hora(m.t))) : cod ? h('button', { type: 'button', class: 'cx-av-btn', tabindex: '-1', title: T('Ver perfil', 'View profile'), onclick: mini, onpointerenter: () => A.perfil && A.perfil.adiantar && A.perfil.adiantar(cod) }, U.avatar(o.avatar(m), 34)) : U.avatar(o.avatar(m), 34);
       if (m.bloqueada) return h('div', { class: 'cx-msg cx-oculta' + (junto ? ' junto' : ''), dados: { id: m.id } }, junto ? h('span', { class: 'cx-av-vazio' }) : h('span', { class: 'cx-av-vazio' }), h('div', { class: 'cx-conteudo peq suave' }, T('Mensagem oculta (bloqueio)', 'Hidden message (block)')));
       const paraMim = !meu && meChama(m.texto);
       const st = meu && o.statusDe ? h('span', { class: 'cx-status', dados: { seq: m.id }, title: '' }) : null;
@@ -1547,7 +1549,7 @@
         if (!o.ehMeu(m)) { baixo.push(m); return; }
         mostrarBaixo(Infinity);
       }
-      const fim = noFim() || noFundo;
+      const fim = noFundo || !!descerQ || noFim(); // (1.0.7) no fim já sabido: não mede a lista (medir a cada mensagem refazia o layout do chat)
       // (0.8.1) a de verdade toma o lugar da cópia "pendente" no mesmo quadro (antes a cópia sumia primeiro e a mensagem piscava)
       let velha = null;
       if (!m.pendente && o.ehMeu(m)) {
@@ -1573,8 +1575,11 @@
         if (!ultima || ultima.el === velha.el) ultima = ent;
         largar(velha.el); velha.el.replaceWith(el2);
       } else { el2 = montar(m, lista); if (troca) el2.classList.add('ja'); }
-      if (fim || o.ehMeu(m)) { noFundo = true; lista.scrollTop = lista.scrollHeight; }
+      if (fim || o.ehMeu(m)) { noFundo = true; descer(); }
     }
+    // (1.0.7) descer até o fim uma vez por quadro, antes de desenhar: várias mensagens chegando juntas (o grupo animado, a volta da internet)
+    // refazem o layout uma vez só, e não uma por mensagem. Nada pisca: o quadro já sai com a conversa no fim
+    function descer() { if (descerQ) return; descerQ = requestAnimationFrame(() => { descerQ = 0; if (noFundo && lista.isConnected) lista.scrollTop = lista.scrollHeight; }); }
     // (1.0.0) a super reação: o emoji sai grande da mensagem, com uma chuva de cópias pequenas (com "menos animações", só o chip)
     function superReacao(id, sup) {
       const x = els.get(id); if (!x || !x.el || !x.el.isConnected || document.documentElement.dataset.anim === 'nenhuma') return;

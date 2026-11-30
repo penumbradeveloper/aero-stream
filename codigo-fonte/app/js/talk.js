@@ -472,13 +472,14 @@
       // (0.6.0) silenciada: nada, a não ser menção (balão sem som, como no Discord); não perturbe: nada
       // (0.7.0) quem já está vendo a conversa (no Aero Talk ou no chat da chamada) não recebe aviso dela
       const naConversa = (TK.aberta === c.id && !document.hidden) || (A.chamada && A.chamada.chatVisivel && A.chamada.chatVisivel(c.id));
-      const avisar = !A.ui.naoPerturbe(m.de) && (!c.mudo || mencionou) && !naConversa;
+      const mudoC = c.mudo || !!(c.pai && TK.paiDe(c) && TK.paiDe(c).mudo); // (1.0.7) o chat de dentro de um grupo silenciado também fica quieto
+      const avisar = !A.ui.naoPerturbe(m.de) && (!mudoC || mencionou) && !naConversa;
       // (0.7.0) a mesma mensagem chegando duas vezes (o servidor reenviou depois de reconectar) avisa uma vez só
       const chave = c.id + ':' + m.seq, repetida = avisados.has(chave); avisados.add(chave); if (avisados.size > 500) avisados.delete(avisados.values().next().value);
-      if (!A.ui.naoPerturbe(m.de) && !c.mudo && !repetida) A.som.tocar(mencionou ? 'talk-mencao' : 'talk-msg');
+      if (!A.ui.naoPerturbe(m.de) && !mudoC && !repetida) A.som.tocar(mencionou ? 'talk-mencao' : 'talk-msg');
       if (avisar && !repetida) A.ui.notificar(c.tipo === 'grupo' ? TK.titulo(c) + ' · ' + nomeDe(m.de) : nomeDe(m.de), (mencionou ? T('mencionou você: ', 'mentioned you: ') : '') + (c.previa || '').slice(0, 120), { cid: c.id, pessoa: pessoaDe(m.de), nome: nomeDe(m.de) });
       if (avisar && !repetida && avisoNaConversa(c, m, mencionou)) { /* (0.8.6) com uma conversa aberta: o cartãozinho embaixo do nome */ }
-      else if (avisar && !repetida) A.ui.toast(h('span', {}, h('b', {}, c.tipo === 'grupo' ? TK.titulo(c) + ' · ' + nomeDe(m.de) : nomeDe(m.de)), mencionou ? T(' mencionou você', ' mentioned you') : '', ': ', (c.previa || '').slice(0, 80)), { avatar: pessoaDe(m.de), ms: 4200, som: c.mudo ? 'nenhum' : undefined, acoes: [{ texto: T('Abrir', 'Open'), tipo: 'sec', onclick: () => TK.irPara(c.id) }] });
+      else if (avisar && !repetida) A.ui.toast(h('span', {}, h('b', {}, c.tipo === 'grupo' ? TK.titulo(c) + ' · ' + nomeDe(m.de) : nomeDe(m.de)), mencionou ? T(' mencionou você', ' mentioned you') : '', ': ', (c.previa || '').slice(0, 80)), { avatar: pessoaDe(m.de), ms: 4200, som: mudoC ? 'nenhum' : undefined, acoes: [{ texto: T('Abrir', 'Open'), tipo: 'sec', onclick: () => TK.irPara(c.id) }] });
     }
     A.evt.emit('talk:msg', { cid: c.id, msg: m }); A.evt.emit('talk:lista');
   });
@@ -1106,9 +1107,15 @@
         const n = x.canal === 'voz' || extra === 'voz' ? naCham(x) : TK.naoLidasDe(x) && !x.mudo ? TK.naoLidasDe(x) : 0;
         const b = h('button', { type: 'button', role: 'tab', class: 'tk-canal' + (atual && atual.id === x.id && extra !== 'voz' ? ' sel' : '') + (extra === 'voz' || x.canal === 'voz' ? ' voz' : '') + (naCham(x) && (extra === 'voz' || x.canal === 'voz') ? ' ativo' : ''), title: rotulo, onclick: aoClicar },
           A.icone(icone, 15), h('span', {}, rotulo), n ? h('i', { class: 'tk-canal-n' }, n > 99 ? '99+' : String(n)) : null);
-        if (adm && x.pai) b.addEventListener('contextmenu', (e) => U.menuContexto(e, [
+        // (1.0.7) qualquer membro silencia um chat só do grupo (ideia do Xeon); o "geral" é o grupo: silenciar ele cala o grupo todo
+        const texto = extra !== 'voz' && x.canal !== 'voz';
+        if (texto && x.mudo) b.append(h('span', { class: 'tk-canal-mudo', title: T('Silenciado', 'Muted') }, A.icone('sinoOff', 13)));
+        const itens = [];
+        if (texto) itens.push({ texto: x.mudo ? T('Reativar notificações', 'Unmute') : x.pai ? T('Silenciar este chat', 'Mute this chat') : T('Silenciar o grupo todo', 'Mute the whole group'), icone: x.mudo ? 'sino' : 'sinoOff', onclick: () => TK.silenciar(x, !x.mudo).catch((er) => U.toast(er.message, { tipo: 'erro' })) });
+        if (adm && x.pai) itens.push(
           { texto: T('Renomear', 'Rename'), icone: 'lapis', onclick: () => nomearCanal(raizG, x) },
-          { texto: T('Apagar', 'Delete'), icone: 'lixo', perigo: true, onclick: () => U.confirmar ? U.confirmar(T('Apagar ', 'Delete ') + nomeCanal(x) + '? ' + T('As mensagens dele somem para todos.', 'Its messages are removed for everyone.')).then((sim) => sim && mexerCanais(raizG, { acao: 'apagar', id: x.id })) : mexerCanais(raizG, { acao: 'apagar', id: x.id }) }]));
+          { texto: T('Apagar', 'Delete'), icone: 'lixo', perigo: true, onclick: () => U.confirmar ? U.confirmar(T('Apagar ', 'Delete ') + nomeCanal(x) + '? ' + T('As mensagens dele somem para todos.', 'Its messages are removed for everyone.')).then((sim) => sim && mexerCanais(raizG, { acao: 'apagar', id: x.id })) : mexerCanais(raizG, { acao: 'apagar', id: x.id }) });
+        if (itens.length) b.addEventListener('contextmenu', (e) => U.menuContexto(e, itens));
         return b;
       };
       const pintar = () => {
@@ -1233,6 +1240,7 @@
       // quando a pessoa fala) e os botões. Sem estar na chamada: "Entrar com voz / vídeo". Dentro: microfone, câmera, tela, desligar e
       // maximizar. Com esta faixa na tela, a janelinha da chamada some (chamada.js) e volta quando você sai do chat.
       const faixa = h('div', { class: 'tk-cham-palco', hidden: true, dados: { cid: c.id } });
+      if (A.extras && A.extras.pintarFaixaChamada) A.extras.pintarFaixaChamada(faixa);
       let assinatura = '';
       const pintarFaixa = () => {
         const CH = A.chamada, est = CH && CH.estado ? CH.estado() : null, minha = !!(est && est.cid === c.id);

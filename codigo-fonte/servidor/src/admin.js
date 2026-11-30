@@ -190,6 +190,7 @@ export class Admin {
     if (!rota.startsWith('admin/')) return null;
     const cargo = await this.cargo(conta), dev = cargo === 'dev';
     if (!cargo) return erro('Só para a equipe do Aero.', 403);
+    if (rota === 'admin/push-teste') return dev ? this.hub.push.teste(conta) : erro('Só o desenvolvedor pode ver isso.', 403); // (1.0.7)
     if (rota === 'admin/analytics') return dev ? resposta(await this.hub.analytics.resumo(b)) : erro('Só o desenvolvedor pode ver isso.', 403); // b: { de, ate, fuso } (analytics.js)
     if (rota === 'admin/assinatura/apagar') { // (0.8.3) tirar do caixa um pagamento posto só para testar
       if (!dev) return erro('Só o desenvolvedor pode fazer isso.', 403);

@@ -58,6 +58,8 @@ contextBridge.exposeInMainWorld('aero', {
   reusarFonte: () => chamar('reusar-fonte'),
   fontes: () => chamar('fontes'),
   escolherFonte: (id) => chamar('escolher-fonte', id),
+  monitores: () => chamar('monitores'),
+  escolherMonitores: (ids) => chamar('escolher-monitores', ids),
   diagnostico: () => chamar('diagnostico'),
   controlesSemDriver: () => chamar('controles-sem-driver'),
   hw: () => chamar('hw-id'),

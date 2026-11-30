@@ -258,7 +258,7 @@
     ws.addEventListener('message', () => { visto = Date.now(); });
     ws.onopen = () => {
       tentativas = 0; H.pronto = true; visto = Date.now();
-      pingT = setInterval(() => { if (ws.readyState !== 1) return; if (Date.now() - visto > 45000) { try { ws.close(); } catch (e) { /* ok */ } return; } ws.send('ping'); }, 15000);
+      pingT = setInterval(() => { if (ws.readyState !== 1) return; if (Date.now() - visto > (document.hidden ? 170000 : 45000)) { try { ws.close(); } catch (e) { /* ok */ } return; } ws.send('ping'); }, 15000);
       if (H.estado !== 'online') H.enviar({ tipo: 'estado', estado: H.estado });
       if (H.sala) H.enviar({ tipo: 'transmitindo', sala: H.sala, comp: H.comp });
       A.evt.emit('hub:conectou'); // (0.8.7) voltou a conexão: quem precisa confere o estado de novo (ex.: a Música junto)
@@ -271,7 +271,9 @@
     ws.onclose = () => {
       if (H.ws !== ws) return;
       H.ws = null; H.pronto = false; clearInterval(pingT);
-      if (API.token) reconT = setTimeout(H.conectar, Math.min(15000, 2000 * ++tentativas));
+      // (1.0.7) a 1ª tentativa é quase na hora (a chamada depende desta conexão para refazer o caminho); depois vai espaçando, com um
+      // pouco de sorteio para todos não voltarem no mesmo instante quando o servidor reinicia
+      if (API.token) { const n = ++tentativas; reconT = setTimeout(H.conectar, (n === 1 ? 400 : Math.min(15000, 1500 * n)) + Math.random() * 500); }
     };
   };
 

@@ -949,6 +949,7 @@ export class Hub {
     }
     if (rota === 'avatares-recentes' && request.method === 'GET') return resposta({ recentes: conta.avRecentes || [] });
     if (rota === 'avatares-recentes/usar' && request.method === 'POST') return this.usarRecente(conta, b.v);
+    if (seg[0] === 'perfil-salvo-img' && /^[0-4]$/.test(seg[1] || '') && (seg[2] === 'a' || seg[2] === 'bn') && request.method === 'GET') { const ps = (conta.perfis || [])[+seg[1]]; return this.servirImagemId('ps' + seg[2] + ':', ps && ps.img && ps.img[seg[2]] ? conta.id + ':' + seg[1] : ''); } // (1.0.7) a prévia dos perfis salvos (só o dono)
     if (seg[0] === 'avatar-recente' && /^\d+$/.test(seg[1] || '') && request.method === 'GET') return this.servirImagemId('ar:', (conta.avRecentes || []).includes(+seg[1]) ? conta.id + ':' + seg[1] : '');
     if (rota === 'emojis' && request.method === 'GET') return resposta({ emojis: conta.emojis || [], codigo: conta.codigo }); // (1.0.0)
     if (rota === 'emojis' && request.method === 'POST') return this.novoEmoji(conta, request);
@@ -1219,7 +1220,17 @@ export class Hub {
     if (m.tipo === 'estado') { try { await this.analytics.marcar(); } catch (_) { /* ok */ } }
   }
 
-  async alarm() { await this.analytics.hora(); } // virada da hora com alguém online (analytics.js)
+  // virada da hora com alguém online (analytics.js) e (1.0.7) as chamadas de quem caiu e não voltou (social.js)
+  async alarm() {
+    let prox = 0;
+    try { prox = await this.social.conferirChamadas(); } catch (_) { /* ok */ }
+    await this.analytics.hora();
+    if (prox) await this.agendarAlarme(prox);
+  }
+  // um alarme só por servidor: fica o mais cedo dos pedidos
+  async agendarAlarme(quando) {
+    try { const ja = await this.ctx.storage.getAlarm(); if (ja && ja <= quando) return; await this.ctx.storage.setAlarm(quando); } catch (_) { /* ok */ }
+  }
   async webSocketClose(ws) { await this.saiu(ws); }
   async webSocketError(ws) { await this.saiu(ws); }
 

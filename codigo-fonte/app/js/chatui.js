@@ -124,7 +124,18 @@
   const videoTw = (u) => (u && A.api ? `${A.api.servidor}/api/twvideo?u=${encodeURIComponent(u)}` : '');
   const fotoTw = (u, tam) => pelaCapa(u + '?format=jpg&name=' + tam);
   const numCurto = (n) => { if (n == null) return ''; try { return new Intl.NumberFormat(A.idioma && A.idioma() === 'en' ? 'en' : 'pt-BR', { notation: 'compact', maximumFractionDigits: 1 }).format(n); } catch (e) { return String(n); } };
-  let playerAero = null; // (0.9.6) o player de vídeo do chat (com tela cheia, volume, barra...), para os vídeos do post do X
+  // (1.0.8) o player do chat mais recente que ainda existe (referência fraca: o chat fechado não fica preso na memória por causa dele)
+  const players = [];
+  const playerAero = (...a) => { const f = playerVivo(); return f ? f(...a) : null; };
+  const playerVivo = () => { for (let i = players.length - 1; i >= 0; i--) { const f = players[i].deref(); if (f) return f; players.splice(i, 1); } return null; };
+  const playerGet = () => (playerVivo() ? playerAero : null);
+  const refForte = (v) => ({ v, deref() { return this.v; } });
+  const usarPlayer = (f) => {
+    for (let i = players.length - 1; i >= 0; i--) if (!players[i].deref()) players.splice(i, 1);
+    if (typeof WeakRef !== 'function') { players.length = 0; players.push(refForte(f)); } else players.push(new WeakRef(f));
+    if (A.embeds && !Object.getOwnPropertyDescriptor(A.embeds, 'player')?.get) Object.defineProperty(A.embeds, 'player', { configurable: true, enumerable: true, get: playerGet, set: () => {} });
+  };
+  // (0.9.6) o player de vídeo do chat (com tela cheia, volume, barra...), para os vídeos do post do X
   // (1.0.3) a grade de fotos/vídeos de um post: até 4 aparecem; com mais (o X deixa até 20), a 4ª ganha o "+N" e todas abrem na galeria com setas
   function gradeTw(ms, url, sens, mini) {
     const U = A.ui, n = ms.length, vis = ms.slice(0, 4), resto = n - vis.length;
@@ -149,7 +160,7 @@
           e.stopPropagation(); if (g.classList.contains('sens')) return;
           const gif = m.tipo === 'gif';
           // (0.9.6) vídeo de verdade usa o player do Aero (os botões aparecem ao passar o mouse); GIF continua em loop, sem som
-          if (!gif && playerAero) {
+          if (!gif && playerVivo()) {
             const pl = playerAero(videoTw(m.url), null), v = pl.querySelector('video');
             if (m.capa) v.poster = pelaCapa(m.capa);
             const vivo = h('div', { class: 'cx-gcel tocando' }, pl);
@@ -1152,7 +1163,7 @@
       if (v) v.addEventListener('loadedmetadata', () => { if (!v.videoWidth && !v.videoHeight && caixa.isConnected) { v.pause(); v.removeAttribute('src'); v.load(); caixa.replaceWith(U.pelicula(h('div', { class: 'cx-midia cx-midia-audio' }, tocadorAudio(url, m)))); } }, { once: true });
       return caixa;
     }
-    playerAero = tocadorVideo; if (A.embeds) A.embeds.player = tocadorVideo; // (1.0.3) o vídeo da TikTok usa o mesmo player
+    usarPlayer(tocadorVideo); // (1.0.3) o vídeo da TikTok usa o mesmo player
     function tocadorVideo(url, m) {
       const v = h('video', { src: url, preload: 'metadata', playsinline: '' });
       v.addEventListener('loadedmetadata', grudar, { once: true });

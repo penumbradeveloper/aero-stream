@@ -271,7 +271,7 @@
           : T('Assine no Ko-fi com o mesmo e-mail da sua conta do Aero (ou escreva a sua # na mensagem): o plano entra sozinho em alguns segundos.', 'Subscribe on Ko-fi with the same e-mail as your Aero account (or write your # in the message): the plan turns on by itself in a few seconds.') + (eu && eu.tag ? T(' Sua #: ', ' Your #: ') + eu.tag : '')));
     };
     pintar();
-    const off = A.evt.on('bolha', () => { if (!caixa.isConnected) { off && off(); return; } pintar(); });
+    A.evt.vivo(caixa, 'bolha', () => { if (caixa.isConnected) pintar(); }); // (1.0.8) sai junto com a caixa (antes só no próximo aviso)
     return caixa;
   }
   function secao() {
@@ -340,7 +340,7 @@
           b.presentesFiel ? U.btn(T('Dar 1 mês de Standard', 'Give 1 month of Standard'), { icone: 'presente', tipo: 'sec', peq: true, onclick: () => darPresenteFiel() }) : null));
     };
     pintar();
-    const off = A.evt.on('bolha', () => { if (!caixa.isConnected) { off && off(); return; } pintar(); });
+    A.evt.vivo(caixa, 'bolha', () => { if (caixa.isConnected) pintar(); }); // (1.0.8) sai junto com a caixa (antes só no próximo aviso)
     return caixa;
   }
   // (0.8.2) só o desenvolvedor (o servidor só manda para ele): a assinatura de quem ele está vendo no perfil

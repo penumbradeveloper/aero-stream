@@ -283,6 +283,7 @@
   // processador só aparece onde esse decodificador não existe: era ele que deixava a imagem da pessoa presa em 30 fps
   G._amostraVerde = null; // (para os testes)
   const vigia = {};
+  const refVideo = (v) => (typeof WeakRef === 'function' ? new WeakRef(v) : { v, deref() { return this.v; } }); // a amostra não segura o vídeo de uma chamada que já acabou
   // (1.0.3) a amostra da imagem (32x18 pontos) é feita em segundo plano: o navegador reduz o quadro (createImageBitmap) e só os 32x18 pontos
   // são lidos. Antes, ler o quadro inteiro de um vídeo 1080p parava a interface ~8 ms, duas vezes (verde e preto) a cada 2 s. Quem pergunta
   // recebe a amostra mais recente (de no máximo uns 4 s) e a próxima já é pedida; o verde e o preto usam a mesma amostra
@@ -294,15 +295,15 @@
   const pontos = (video) => {
     if (!video || !video.videoWidth || video.readyState < 2) return null;
     const agora = performance.now(), a = vigia.a;
-    const fresca = a && a.v === video && agora - a.t < 4500 ? a.d : null;
-    if (a && a.v === video && agora - a.t < 400) return fresca; // (a mesma vez: verde e preto juntos)
+    const mesmo = a && a.v.deref() === video, fresca = mesmo && agora - a.t < 4500 ? a.d : null;
+    if (mesmo && agora - a.t < 400) return fresca; // (a mesma vez: verde e preto juntos)
     // no Windows a amostra reduzida pela placa (createImageBitmap) pode vir preta com o vídeo decodificado pela placa, e uma imagem
     // "preta" fazia o Aero pedir para quem envia refazer o envio da tela: lá a leitura continua direto do vídeo
-    if (typeof createImageBitmap !== 'function' || WIN) { try { const d = desenhar(video); vigia.a = { v: video, t: agora, d }; return d; } catch (e) { return null; } }
+    if (typeof createImageBitmap !== 'function' || WIN) { try { const d = desenhar(video); vigia.a = { v: refVideo(video), t: agora, d }; return d; } catch (e) { return null; } }
     if (!vigia.pedindo) {
       vigia.pedindo = true;
       createImageBitmap(video, { resizeWidth: 32, resizeHeight: 18, resizeQuality: 'low' })
-        .then((bm) => { try { vigia.a = { v: video, t: performance.now(), d: desenhar(bm) }; } finally { bm.close(); } })
+        .then((bm) => { try { vigia.a = { v: refVideo(video), t: performance.now(), d: desenhar(bm) }; } finally { bm.close(); } })
         .catch(() => {}).finally(() => { vigia.pedindo = false; });
     }
     return fresca;

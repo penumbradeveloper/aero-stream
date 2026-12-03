@@ -26,6 +26,19 @@ function iceDemais(ip, comConta) {
 const imgGz = (r) => { const cab = new Headers(r.headers); cab.delete('X-Aero-Gz'); cab.set('Content-Encoding', 'gzip'); return new Response(r.body, { status: 200, headers: cab, encodeBody: 'manual' }); };
 const IMG_FIXA = /^\/api\/(avatar|banner|nameplate|fundo|ligacao|mural-fundo|grupo-foto|grupo-banner)\/[A-Za-z0-9_-]{1,40}$/;
 
+// (1.0.8) a conta de quem pede um anexo que já está no cache: conferida no servidor central uma vez e lembrada por 5 min neste lugar
+const ANEXO_CACHE_S = 86400, contasOk = new Map();
+async function contaValida(request, hub) {
+  const auth = request.headers.get('Authorization') || '';
+  if (!auth.startsWith('Bearer ') || auth.length < 27) return false;
+  const bruto = auth.slice(7), t = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bruto))), (b) => b.toString(16).padStart(2, '0')).join(''), ate = contasOk.get(t); // (só o resumo do token fica na memória)
+  if (ate && ate > Date.now()) return true;
+  const r = await hub().fetch('https://hub/interno/verificar', { headers: { 'X-Aero-Token': bruto } }).catch(() => null);
+  if (!r || !r.ok) { contasOk.delete(t); return false; }
+  if (contasOk.size > 5000) contasOk.clear();
+  contasOk.set(t, Date.now() + 300000); return true;
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -196,6 +209,23 @@ export default {
         }
         return r;
       }
+    }
+    // (1.0.8) anexos do chat (fotos, vídeos, áudios, cada parte de um vídeo grande): os bytes são cifrados e nunca mudam. Ficam no cache da
+    // Cloudflare perto de quem pede: abrir de novo (ou outro membro da conversa abrindo) não passa mais pelo servidor central nem pelo R2.
+    // A conta continua sendo conferida em todo pedido; a rota da conversa e a do link copiado ("/api/midia") dividem a mesma cópia (as
+    // duas já entregam os bytes a quem sabe a conversa e o id aleatório do anexo; sem a chave, que nunca chega aqui, eles não servem)
+    const mAnx = request.method === 'GET' && typeof caches !== 'undefined' && caches.default
+      ? /^\/api\/(?:conv\/([a-z0-9_-]{4,48})\/anexo|midia\/([a-z0-9_-]{4,48}))\/([0-9a-f]{20})(?:\/(\d{1,3}))?$/i.exec(url.pathname) : null;
+    if (mAnx) {
+      const chave = new Request('https://cache.aero/anexo/' + (mAnx[1] || mAnx[2]) + '/' + mAnx[3] + '/' + (mAnx[4] != null ? +mAnx[4] : 'tudo'));
+      const ja = await caches.default.match(chave).catch(() => null);
+      if (ja && await contaValida(request, hub)) { const cab = new Headers(ja.headers); cab.set('Cache-Control', 'private, max-age=31536000, immutable'); return new Response(ja.body, { status: 200, headers: cab }); }
+      const r = await hub().fetch(request);
+      if (r.status === 200 && /immutable/.test(r.headers.get('Cache-Control') || '')) {
+        const cab = new Headers(r.headers); cab.set('Cache-Control', 'public, max-age=' + ANEXO_CACHE_S); cab.delete('Set-Cookie');
+        const p = caches.default.put(chave, new Response(r.clone().body, { status: 200, headers: cab })).catch(() => {}); if (ctx && ctx.waitUntil) ctx.waitUntil(p);
+      }
+      return r;
     }
     if (url.pathname === '/hub' || url.pathname.startsWith('/api/')) return hub().fetch(request);
 

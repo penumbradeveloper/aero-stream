@@ -395,11 +395,13 @@
   // (0.8.7) as capas passam pelo servidor do Aero (o aparelho de quem vê o perfil não fala com sites de fora)
   P.capa = (c) => (c ? `${API.servidor}/api/capa?u=${encodeURIComponent(c)}` : '');
   const CATS_FAV = { f: ['video', ['Filmes', 'Movies']], s: ['tela', ['Séries', 'Shows']], a: ['estrela', ['Animes', 'Anime']], m: ['musica', ['Músicas', 'Songs']], l: ['disco', ['Álbuns', 'Albums']], j: ['jogo', ['Jogos', 'Games']] };
+  // (1.0.8) o ícone de qualquer categoria do Mural (Livros, HQs e Mangás não estavam aqui: um deles no cartão impedia o perfil de abrir)
+  const icCat = (k) => (CATS_FAV[k] ? CATS_FAV[k][0] : A.mural && A.mural.CATS && A.mural.CATS[k] ? A.mural.CATS[k].ic : 'estrela');
   const quadrado = (cat) => cat === 'm' || cat === 'l';
   // uma capa com o nome embaixo; clicar abre o link (IMDb, AniList, Spotify, Deezer ou YouTube Music) no navegador
   const capaItem = (x, cat, comNome) => {
     const el = h('div', { class: 'fav-capa' + (quadrado(cat) ? ' q' : ''), title: x.t + (x.a ? ' · ' + x.a : ''), tabindex: x.u ? '0' : null, role: x.u ? 'link' : null },
-      h('div', { class: 'fav-img' }, x.c ? (A.mural && A.mural.imgCapa ? A.mural.imgCapa(x, cat) : h('img', { src: P.capa(x.c), alt: '', loading: 'lazy', draggable: 'false', referrerpolicy: 'no-referrer' })) : A.icone(CATS_FAV[cat] ? CATS_FAV[cat][0] : 'video', 22)),
+      h('div', { class: 'fav-img' }, x.c ? (A.mural && A.mural.imgCapa ? A.mural.imgCapa(x, cat) : h('img', { src: P.capa(x.c), alt: '', loading: 'lazy', draggable: 'false', referrerpolicy: 'no-referrer' })) : A.icone(icCat(cat), 22)),
       comNome ? h('div', { class: 'fav-tx' }, h('b', {}, x.t), x.a ? h('small', {}, x.a) : null) : null);
     if (x.u) { const ir = (e) => { if (e.type === 'keydown' && e.key !== 'Enter') return; if (el.closest('.editando')) return; e.stopPropagation(); A.ui.abrirFora(x.u); }; el.addEventListener('click', ir); el.addEventListener('keydown', ir); }
     return el;
@@ -407,7 +409,7 @@
   // (0.8.7) um item do Mural solto no cartão (só a capa, sem rótulo): clicar mostra a nota e o comentário. Vem do Mural (do servidor ou
   // o que está sendo editado agora); o cartão guarda só a categoria e o nome
   function itemMural(ref, mural, dono) {
-    const el = h('div', { class: 'pf-item' + (quadrado(ref.k) ? ' q' : ''), title: ref.t, tabindex: '0', role: 'button' }, h('span', { class: 'pf-item-ic' }, A.icone(CATS_FAV[ref.k][0], 20)));
+    const el = h('div', { class: 'pf-item' + (quadrado(ref.k) ? ' q' : ''), title: ref.t, tabindex: '0', role: 'button' }, h('span', { class: 'pf-item-ic' }, A.icone(icCat(ref.k), 20)));
     Promise.resolve(mural).then((m) => {
       const v = (m || {})[ref.k] || {}, x = [v.fav, ...(v.gosto || []), ...(v.quero || [])].find((y) => y && y.t === ref.t);
       if (!x) { el.classList.add('sumiu'); return; }
@@ -1225,7 +1227,7 @@
       const mover = (ev) => {
         if (!fant) {
           if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 5) return;
-          fant = h('div', { class: 'mr-fantasma' + (quadrado(cat) ? ' q' : '') }, img ? h('img', { src: img.src, alt: '' }) : A.icone(CATS_FAV[cat][0], 22));
+          fant = h('div', { class: 'mr-fantasma' + (quadrado(cat) ? ' q' : '') }, img ? h('img', { src: img.src, alt: '' }) : A.icone(icCat(cat), 22));
           document.body.append(fant); A.som.tocar('desgrudar');
         }
         fant.style.transform = `translate(${ev.clientX - 30}px, ${ev.clientY - 40}px) rotate(${Math.max(-8, Math.min(8, (ev.clientX - x0) / 30))}deg)`;

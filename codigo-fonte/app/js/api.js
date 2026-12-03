@@ -28,7 +28,7 @@
   API.salaExiste = async (cod) => { try { const r = await fetch(`${API.servidor}/api/sala/${encodeURIComponent(cod)}`, { cache: 'no-store' }); return r.ok ? !!(await r.json()).existe : false; } catch (e) { return false; } };
   API.definirToken = (t) => { API.token = t || ''; A.store.gravar('aero-token', API.token); };
   API.wsBase = () => API.servidor.replace(/^http/, 'ws');
-  API.ticketWs = async () => (await API.req('ws-ticket', {})).ticket; // (0.7.8) vale uma conexão: o token da sessão não vai no endereço
+  API.ticketWs = async (ms) => (await API.req('ws-ticket', {}, undefined, ms ? { ms } : undefined)).ticket; // (0.7.8) vale uma conexão: o token da sessão não vai no endereço
 
   // identificador do aparelho (a moderação pode bloquear um aparelho): no app do PC vem do id da máquina; no site/celular, um aleatório guardado
   API.hw = () => (API._hw = API._hw || (async () => {
@@ -37,7 +37,7 @@
     return h;
   })());
   // Pedido genérico. Erros viram Error com .status (0 = sem rede)
-  API.req = async (rota, corpo, metodo) => {
+  API.req = async (rota, corpo, metodo, opc) => {
     if (!API.servidor) throw Object.assign(new Error(A.T('Falta o endereço do servidor.', 'Server address missing.')), { status: 0 });
     let r;
     // (0.5.9-6) sem resposta: tenta mais uma vez, sem o cabeçalho do aparelho (um servidor ou rede que recusa cabeçalhos extras barrava
@@ -46,6 +46,8 @@
       method: metodo || (corpo ? 'POST' : 'GET'),
       headers: { 'Content-Type': 'application/json', ...(comHw ? { 'X-Aero-HW': comHw } : {}), ...(API.token ? { Authorization: 'Bearer ' + API.token } : {}) },
       body: corpo ? JSON.stringify(corpo) : undefined,
+      // (1.0.8) pedido com prazo (a reconexão durante a chamada): com a internet oscilando, o pedido ficava pendurado por minutos
+      ...(opc && opc.ms && typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? { signal: AbortSignal.timeout(opc.ms) } : {}),
     });
     const hw = await API.hw();
     try { r = await pedir(hw); } catch (e) { await new Promise((ok) => setTimeout(ok, 500)); try { r = await pedir(''); } catch (e2) { /* sem rede */ } }
@@ -220,7 +222,8 @@
   };
 
   // ---------- presença: lista de amigos e quem está online, ao vivo ----------
-  const H = (A.hub = { ws: null, presenca: new Map(), amigos: [], estado: 'online', sala: null, comp: false, pronto: false });
+  // vistoEm (1.0.8): quando cada pessoa foi vista online pela última vez. Quem cai e volta logo (internet oscilando) não "fica online de novo"
+  const H = (A.hub = { ws: null, presenca: new Map(), amigos: [], estado: 'online', sala: null, comp: false, pronto: false, vistoEm: new Map() });
   let pingT = null, reconT = null, tentativas = 0;
 
   H.enviar = (obj) => { if (H.ws && H.ws.readyState === 1) H.ws.send(JSON.stringify(obj)); };
@@ -228,6 +231,7 @@
     clearInterval(pingT); clearTimeout(reconT);
     const w = H.ws; H.ws = null; H.pronto = false;
     if (w) { w.onclose = null; try { w.close(); } catch (e) { /* já fechou */ } }
+    const agora = Date.now(); for (const p of H.presenca.values()) if (p && p.codigo) H.vistoEm.set(p.codigo, agora);
     H.presenca.clear(); H.amigos = [];
   };
 
@@ -246,7 +250,7 @@
     const serie = ++conexaoN; conectandoAte = Date.now() + 10000;
     const m = await A.maquina();
     let ticket = '';
-    try { ticket = await API.ticketWs(); } catch (e) { conectandoAte = 0; if (serie === conexaoN && API.token) { if (e.status === 401) A.evt.emit('hub:sessao-conferir'); else reconT = setTimeout(H.conectar, Math.min(15000, 2000 * ++tentativas)); } return; }
+    try { ticket = await API.ticketWs(emChamada() ? 5000 : 0); } catch (e) { conectandoAte = 0; if (serie === conexaoN && API.token) { if (e.status === 401) A.evt.emit('hub:sessao-conferir'); else reconT = setTimeout(H.conectar, espera(2000 * ++tentativas)); } return; }
     if (serie !== conexaoN) return; // saiu ou reconectou enquanto o bilhete vinha
     // (0.7.4) o id deste aparelho é o MESMO em todas as reconexões. Antes o servidor sorteava um novo a cada conexão: a internet piscava, o app
     // voltava com outro id e o servidor achava que a chamada tinha passado para "outro aparelho" (o app saía dela e o amigo via você sumir)
@@ -254,11 +258,22 @@
     H.ws = ws; conectandoAte = 0;
     // (0.6.0) conexão "morta" (o celular suspendeu, o Wi-Fi trocou, o PC hibernou): o servidor achava que o aparelho estava ligado e as
     // novidades (resposta da equipe, mensagem lida, chamada) se perdiam até reiniciar. Sem resposta ao ping em 45 s, reconecta.
-    let visto = Date.now();
+    // (1.0.8) durante uma chamada a conexão é conferida a cada 4 s e é dada como morta com 10 s sem resposta (antes 45 s): é por ela que a
+    // chamada se refaz depois de uma queda. Conexão morta é trocada NA HORA por uma nova (antes o app esperava ela terminar de fechar, o
+    // que com a internet caída levava mais de um minuto, e a chamada ficava parada esse tempo todo depois que a internet já tinha voltado)
+    let visto = Date.now(), pingEm = 0;
     ws.addEventListener('message', () => { visto = Date.now(); });
+    // abrindo: sem abrir em 6 s (a internet ainda não voltou), tenta de novo
+    const abrirT = setTimeout(() => { if (H.ws === ws && ws.readyState === 0) trocarMorta(ws, 'não abriu'); }, emChamada() ? 6000 : 15000);
     ws.onopen = () => {
+      clearTimeout(abrirT);
       tentativas = 0; H.pronto = true; visto = Date.now();
-      pingT = setInterval(() => { if (ws.readyState !== 1) return; if (Date.now() - visto > (document.hidden ? 170000 : 45000)) { try { ws.close(); } catch (e) { /* ok */ } return; } ws.send('ping'); }, 15000);
+      pingT = setInterval(() => {
+        if (ws.readyState !== 1 || H.ws !== ws) return;
+        const cham = emChamada(), agora = Date.now();
+        if (agora - visto > (document.hidden && !cham ? 170000 : cham ? 10000 : 45000)) { trocarMorta(ws, 'sem resposta'); return; }
+        if (agora - pingEm >= (cham ? 4000 : 15000)) { pingEm = agora; ws.send('ping'); }
+      }, 2000);
       if (H.estado !== 'online') H.enviar({ tipo: 'estado', estado: H.estado });
       if (H.sala) H.enviar({ tipo: 'transmitindo', sala: H.sala, comp: H.comp });
       A.evt.emit('hub:conectou'); // (0.8.7) voltou a conexão: quem precisa confere o estado de novo (ex.: a Música junto)
@@ -273,8 +288,29 @@
       H.ws = null; H.pronto = false; clearInterval(pingT);
       // (1.0.7) a 1ª tentativa é quase na hora (a chamada depende desta conexão para refazer o caminho); depois vai espaçando, com um
       // pouco de sorteio para todos não voltarem no mesmo instante quando o servidor reinicia
-      if (API.token) { const n = ++tentativas; reconT = setTimeout(H.conectar, (n === 1 ? 400 : Math.min(15000, 1500 * n)) + Math.random() * 500); }
+      clearTimeout(abrirT);
+      if (API.token) { const n = ++tentativas; reconT = setTimeout(H.conectar, (n === 1 ? 400 : espera(1500 * n)) + Math.random() * 500); }
     };
+  };
+  // (1.0.8) em chamada, a espera entre as tentativas fica curta (a internet volta e a chamada volta junto, sem esperar 15 s)
+  const emChamada = () => !!(A.chamada && A.chamada.estado && A.chamada.estado());
+  const espera = (ms) => Math.min(emChamada() ? 1500 : 15000, ms);
+  function trocarMorta(ws, motivo) {
+    if (H.ws !== ws) return;
+    A.log.aviso('hub: conexão ' + motivo + ', abrindo outra');
+    ws.onclose = null; try { ws.close(); } catch (e) { /* ok */ }
+    H.ws = null; H.pronto = false; clearInterval(pingT); clearTimeout(reconT);
+    if (API.token) { tentativas++; H.conectar(); }
+  }
+  // (1.0.8) a chamada percebeu a queda antes (a voz parou de chegar): confere a conexão já, sem esperar a próxima conferência
+  H.conferir = () => {
+    const ws = H.ws; if (!API.token) return;
+    if (!ws || ws.readyState > 1) { if (Date.now() >= conectandoAte) { clearTimeout(reconT); H.conectar(); } return; }
+    if (ws.readyState !== 1) return;
+    const antes = Date.now(); let ok = false;
+    const v = () => { ok = true; }; ws.addEventListener('message', v, { once: true });
+    try { ws.send('ping'); } catch (e) { /* ok */ }
+    setTimeout(() => { ws.removeEventListener('message', v); if (!ok && H.ws === ws && Date.now() - antes >= 2900) trocarMorta(ws, 'sem resposta ao conferir'); }, 3000);
   };
 
   // (0.8.7) a conexão foi recusada: confere a conta antes de qualquer coisa. Vale? só reconecta. Venceu? entra de novo sozinho com o código de
@@ -292,8 +328,8 @@
         try { await API.entrar(cod); } catch (e2) { if (e2.status !== 0 && e2.status !== 429 && !(e2.status >= 500)) { A.log.aviso('entrar de novo sozinho', e2.status); A.evt.emit('hub:sessao-invalida'); return; } throw e2; } // (pedir código por e-mail/2FA também precisa da pessoa)
         await API.carregarEu(); API.lembrarConta(); A.log.info('sessão renovada sozinha com o código guardado');
       }
-      if (serie === conexaoN || !H.ws) { clearTimeout(reconT); reconT = setTimeout(H.conectar, Math.min(15000, 1000 * ++tentativas)); }
-    } catch (e) { clearTimeout(reconT); reconT = setTimeout(H.conectar, Math.min(15000, 2000 * ++tentativas)); }
+      if (serie === conexaoN || !H.ws) { clearTimeout(reconT); reconT = setTimeout(H.conectar, espera(1000 * ++tentativas)); }
+    } catch (e) { clearTimeout(reconT); reconT = setTimeout(H.conectar, espera(2000 * ++tentativas)); }
     finally { conferindo = false; }
   });
 
@@ -322,6 +358,7 @@
     } else if (m.tipo === 'offline') {
       const p = H.presenca.get(m.dispositivo);
       H.presenca.delete(m.dispositivo);
+      const cod = (p && p.codigo) || m.codigo; if (cod) H.vistoEm.set(cod, Date.now());
       A.evt.emit('hub:offline', p || m);
     } else if (m.tipo === 'erro') {
       // (0.8.7) só sai da conta quando o aparelho foi desconectado de verdade (em "Aparelhos conectados"). Antes qualquer recusa saía e

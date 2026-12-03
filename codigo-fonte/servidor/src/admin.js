@@ -16,6 +16,8 @@ const COR = /^#[0-9a-f]{6}$/i;
 const SUBS_BUG = ['chat', 'transmissao', 'interface', 'conexao', 'outros'];
 const MAX_ANEXOS_FB = 4, MAX_ANEXO_FB = 25 * 1024 * 1024, PEDACO_FB = 1024 * 1024;
 const novoId = () => hex(crypto.getRandomValues(new Uint8Array(8)));
+const NOTAS_MAX = 30, NOTAS_DIAS = 30; // (1.0.8) notas do desenvolvedor nas Configurações
+const notasVivas = (l) => (l || []).filter((a) => a && a.t > Date.now() - NOTAS_DIAS * 86400000);
 // comparar sem dar pistas pelo tempo
 const iguais = (a, b) => { a = String(a || ''); b = String(b || ''); let d = a.length ^ b.length; for (let i = 0; i < Math.max(a.length, b.length); i++) d |= (a.charCodeAt(i) || 0) ^ (b.charCodeAt(i) || 0); return d === 0 && a.length > 0; };
 
@@ -84,6 +86,7 @@ export class Admin {
     const c = await this.get('c:' + contaId); if (!c) return;
     const av = { id: novoId(), tipo, texto: txt(texto, 1000), t: Date.now(), ref: ref || undefined };
     c.avisos = [...(c.avisos || []), av].slice(-30);
+    if (/^env:/.test(ref || '')) c.notas = [...notasVivas(c.notas), { id: av.id, tipo, texto: av.texto, t: av.t }].slice(-NOTAS_MAX); // (1.0.8) o histórico de notas do desenvolvedor
     await this.st.put('c:' + c.id, c);
     for (const ws of this.hub.ctx.getWebSockets('c:' + contaId)) { try { ws.send(JSON.stringify({ tipo: 'aviso-admin', aviso: av })); } catch (_) { /* ok */ } }
     return av;
@@ -122,6 +125,17 @@ export class Admin {
     const m = await this.st.list({ prefix: 'ag:', start: 'ag:' + String(desde).padStart(14, '0') });
     return [...m.values()].filter((a) => !lidos.has(a.id) && a.t >= (conta.criado || 0));
   }
+  // (1.0.8) as notas do desenvolvedor (Configurações): o que ele mandou para a pessoa e para todo mundo, mesmo já fechado. Até
+  // NOTAS_MAX notas, cada uma some depois de NOTAS_DIAS dias.
+  async notasDe(conta) {
+    const desde = Date.now() - NOTAS_DIAS * 86400000, vistas = new Set(), out = [];
+    const por = (a) => { if (!a || !a.id || vistas.has(a.id) || !(a.t >= desde)) return; vistas.add(a.id); out.push({ id: a.id, tipo: a.tipo || 'admin', texto: a.texto || '', t: a.t }); };
+    notasVivas(conta.notas).forEach(por);
+    (conta.avisos || []).filter((a) => a.ref && /^env:/.test(a.ref)).forEach(por); // os de antes da 1.0.8 que ainda estão abertos
+    const m = await this.st.list({ prefix: 'ag:', start: 'ag:' + String(desde).padStart(14, '0') });
+    for (const a of m.values()) if (a.t >= (conta.criado || 0)) por(a);
+    return out.sort((x, y) => y.t - x.t).slice(0, NOTAS_MAX);
+  }
   async avisarTodos(texto, tipo) {
     const av = { id: 'g' + novoId(), tipo, texto: txt(texto, 1000), t: Date.now() };
     await this.st.put('ag:' + String(av.t).padStart(14, '0') + ':' + av.id, av);
@@ -153,11 +167,12 @@ export class Admin {
       return;
     }
     for (const q of e.para || []) {
-      if (q.lido) continue;
       const c = await this.get('c:' + q.id); if (!c) continue;
-      const antes = (c.avisos || []).length; c.avisos = (c.avisos || []).filter((a) => a.id !== q.av);
-      if (c.avisos.length === antes) continue;
+      const antes = (c.avisos || []).length, nAntes = (c.notas || []).length; c.avisos = (c.avisos || []).filter((a) => a.id !== q.av);
+      c.notas = (c.notas || []).filter((a) => a.id !== q.av); // (1.0.8) apagado: sai também das notas
+      if (c.avisos.length === antes && c.notas.length === nAntes) continue;
       await this.st.put('c:' + c.id, c);
+      if (c.avisos.length === antes) continue;
       for (const ws of this.hub.ctx.getWebSockets('c:' + c.id)) { try { ws.send(JSON.stringify({ tipo: 'aviso-lido', ids: [q.av] })); } catch (_) { /* ok */ } }
     }
   }
@@ -186,6 +201,7 @@ export class Admin {
     if (rota === 'feedback' && M === 'POST') return this.feedback(conta, b);
     if (rota === 'avisos' && M === 'GET') return resposta({ avisos: [...(conta.avisos || []), ...(await this.globaisDe(conta))] });
     if (rota === 'avisos/lido' && M === 'POST') return this.lido(conta, b);
+    if (rota === 'notas' && M === 'GET') return resposta({ notas: await this.notasDe(conta), dias: NOTAS_DIAS, max: NOTAS_MAX });
     if (rota === 'admin/eu' && M === 'GET') return resposta({ cargo: await this.cargo(conta) });
     if (!rota.startsWith('admin/')) return null;
     const cargo = await this.cargo(conta), dev = cargo === 'dev';

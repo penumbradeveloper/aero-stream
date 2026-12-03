@@ -229,7 +229,7 @@
     let rodaT = 0;
     janela.addEventListener('wheel', (e) => { if (todas) return; const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0; if (!d) return; e.preventDefault(); if (Date.now() - rodaT < 350 || Math.abs(d) < 8) return; rodaT = Date.now(); ir(idx + (d > 0 ? 1 : -1)); }, { passive: false });
     janela.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); ir(idx - 1); } else if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); ir(idx + 1); } });
-    const off = A.evt.on('estilos:mudou', () => { if (!caixa.isConnected) { if (typeof off === 'function') off(); return; } pintar(); });
+    A.evt.vivo(caixa, 'estilos:mudou', () => { if (caixa.isConnected) pintar(); }); // (1.0.8) sai junto com a caixa
     pintar();
     return caixa;
   };

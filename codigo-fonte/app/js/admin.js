@@ -106,6 +106,25 @@
       (avisos || []).forEach(mostrarAviso);
     } catch (e) { /* ok */ }
   };
+  // (1.0.8) Configurações > Atualizações > Notas do desenvolvedor: os avisos que o desenvolvedor mandou, mesmo os que a pessoa já fechou
+  // (sem querer). Ficam guardados no servidor (iguais em todos os aparelhos), até 30 notas, e cada uma some depois de 30 dias.
+  ADM.notas = async () => {
+    const lista = h('div', { class: 'av-lista nd-lista' }, h('p', { class: 'peq suave' }, T('Carregando...', 'Loading...')));
+    const rod = h('p', { class: 'peq suave nd-rodape' });
+    U.modal(T('Notas do desenvolvedor', 'Developer notes'), h('div', { class: 'col', estilo: { gap: '8px' } }, lista, rod), { largura: 500, classe: 'av-modal nd-modal', acoes: [{ texto: T('Fechar', 'Close'), valor: true }] });
+    try {
+      const r = await API.req('notas'), notas = Array.isArray(r.notas) ? r.notas : [], dias = r.dias || 30, max = r.max || 30;
+      rod.textContent = T('Cada nota fica aqui por ' + dias + ' dias (até ' + max + ' notas).', 'Each note stays here for ' + dias + ' days (up to ' + max + ' notes).');
+      if (!notas.length) { lista.replaceChildren(h('p', { class: 'peq suave nd-vazio' }, T('Nenhuma nota do desenvolvedor por enquanto.', 'No developer notes yet.'))); return; }
+      lista.replaceChildren(...notas.map((av) => {
+        const [cor, titulo, ic] = jeito(av.tipo), resta = Math.max(1, Math.ceil((av.t + dias * 86400000 - Date.now()) / 86400000));
+        return h('div', { class: 'av-item aberto av-' + cor },
+          h('div', { class: 'av-cab' }, h('span', { class: 'av-ic', 'aria-hidden': 'true' }, A.icone(ic, 18)),
+            h('span', { class: 'av-tit' }, h('b', {}, titulo), h('small', {}, quandoAv(av.t) + ' · ' + (resta === 1 ? T('some amanhã', 'expires tomorrow') : T('some em ' + resta + ' dias', 'expires in ' + resta + ' days'))))),
+          h('div', { class: 'av-corpo' }, h('p', { class: 'selecionavel' }, String(av.texto || ''))));
+      }));
+    } catch (e) { lista.replaceChildren(h('p', { class: 'peq suave nd-vazio' }, T('Não deu para carregar as notas agora.', 'Could not load the notes right now.'))); }
+  };
   A.evt.on('hub:aviso-admin', (av) => mostrarAviso(av));
   A.evt.on('hub:aviso-lido', (e) => { // lidos em outro aparelho: saem da lista (e a janela fecha se ficou vazia)
     let mudou = false; (e.ids || []).forEach((id) => { if (pendentes.delete(id)) { expandidos.delete(id); mudou = true; } });
@@ -351,7 +370,7 @@
       const TIPOS = ['todos', 'ideia', 'bug', 'elogio', 'outro'];
       const pontos = () => { const pt = (ADM.fb && ADM.fb.porTipo) || {}; [...tipo.querySelectorAll('button')].forEach((b, i) => { const n = TIPOS[i] === 'todos' ? (ADM.fb && ADM.fb.n) || 0 : pt[TIPOS[i]] || 0; let p = b.querySelector('.adm-novo'); if (n && !p) b.append(p = h('span', { class: 'adm-novo adm-novo-seg' })); if (p) { p.hidden = !n; p.title = n + T(' não lidos', ' unread'); } }); };
       f.pontos = pontos; pontos();
-      const offPt = A.evt.on('fb:novos', () => { if (!f.el.isConnected) { if (f.vivo) offPt(); return; } f.vivo = true; pontos(); });
+      A.evt.vivo(f.el, 'fb:novos', () => { if (f.el.isConnected) pontos(); });
       f.passa = (it) => (f.tipo === 'todos' || it.tipo === f.tipo) && (f.tipo !== 'bug' || f.sub === 'todos' || it.sub === f.sub) && (!f.pessoa || it.de === f.pessoa) && (f.estado === 'todos' || (f.estado === 'nao' ? it.lido === false : it.lido !== false));
       // a lista de pessoas (com quantos de cada) e os grupos
       const grupos = new Map(); // de -> { el, corpo, cab }
@@ -579,7 +598,7 @@
       h('div', { class: 'linha', estilo: { gap: '8px', 'flex-wrap': 'wrap' } }, h('h3', { class: 'cresce', estilo: { margin: 0 } }, T('Avisos enviados', 'Sent notices')), limpar),
       h('div', { class: 'peq suave' }, T('Os de todo mundo saem ao limpar depois de 30 dias.', 'Everyone notices are cleared after 30 days.')), hist);
     let t = 0; const recarregar = () => { clearTimeout(t); t = setTimeout(carregar, 300); };
-    A.evt.on('hub:admin-mudou', (m) => { if (secHist.isConnected) recarregar(); });
+    A.evt.vivo(secHist, 'hub:admin-mudou', () => { if (secHist.isConnected) recarregar(); }); // (1.0.8) antes ficava para sempre (um a cada vez que o painel abria)
     enviar.addEventListener('click', () => setTimeout(recarregar, 800));
     carregar();
     return h('div', { class: 'col', estilo: { gap: '12px' } }, el, secHist);

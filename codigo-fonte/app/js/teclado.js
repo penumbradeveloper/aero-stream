@@ -7,8 +7,8 @@
   const LETRAS = ['qwertyuiop', 'asdfghjklç', 'zxcvbnm,.?'];
   const SIMBOLOS = ['1234567890', '@#$%&*-+()', '!"\':;/_=~^'];
   let el = null, alvo = null, lin = 0, col = 0, maius = false, simb = false, teclas = [];
-  let ultimoCampo = null;
-  document.addEventListener('focusin', (e) => { if (e.target.matches && e.target.matches('input:not([type=checkbox]):not([type=range]):not([type=file]):not([type=color]), textarea')) ultimoCampo = e.target; });
+  let ultimoRef = null; const ultimo = () => { const c = ultimoRef && ultimoRef.deref(); return c && c.isConnected ? c : null; };
+  document.addEventListener('focusin', (e) => { if (e.target.matches && e.target.matches('input:not([type=checkbox]):not([type=range]):not([type=file]):not([type=color]), textarea')) ultimoRef = typeof WeakRef === 'function' ? new WeakRef(e.target) : { v: e.target, deref() { return this.v; } }; });
 
   const linhas = () => {
     const base = (simb ? SIMBOLOS : LETRAS).map((l) => [...l].map((c) => ({ t: maius && !simb ? c.toUpperCase() : c })));
@@ -68,7 +68,7 @@
   }
   let veu = null;
   function abrir(campo) {
-    alvo = campo || (document.activeElement && document.activeElement.matches && document.activeElement.matches('input, textarea') ? document.activeElement : ultimoCampo);
+    alvo = campo || (document.activeElement && document.activeElement.matches && document.activeElement.matches('input, textarea') ? document.activeElement : ultimo());
     if (!alvo || !alvo.isConnected) { A.ui.toast(T('Selecione um campo de texto primeiro.', 'Select a text field first.'), { ms: 2200 }); alvo = null; return; }
     if (el) return;
     lin = 0; col = 0; maius = false; simb = false;

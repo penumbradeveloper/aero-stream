@@ -143,27 +143,39 @@ const pidsDaJanela = async (idJanela) => {
 // os processos do Discord (o som da call costuma vir de um processo filho, "WEBRTC VoiceEngine", com nome genérico de Electron/Chromium):
 // lê o /proc e pega os que têm "discord" (ou Vesktop etc.) no nome ou no caminho, e os filhos deles
 const ehDiscordNome = (nome) => /discord|vesktop|vencord|equibop|equicord|webcord|armcord|legcord|goofcord|dorion/i.test(String(nome || ''));
-let cacheDiscord = { ate: 0, pids: new Set() };
-function pidsDiscord() {
+let cacheDiscord = { ate: 0, pids: new Set() }, buscandoDiscord = null;
+// (1.0.8) a leitura do /proc é assíncrona e por partes: antes ela era síncrona no processo principal (a cada 4 s durante a transmissão),
+// e um processo travado fazia a leitura esperar, deixando o app todo parado junto
+async function renovarDiscord() {
   if (Date.now() < cacheDiscord.ate) return cacheDiscord.pids;
-  const pais = new Map(), raiz = new Set();
-  try {
-    for (const d of fs.readdirSync('/proc')) {
-      if (!/^\d+$/.test(d)) continue;
-      try {
-        const st = fs.readFileSync('/proc/' + d + '/stat', 'utf8'), fim = st.lastIndexOf(')');
-        const comm = st.slice(st.indexOf('(') + 1, fim), ppid = +st.slice(fim + 2).split(' ')[1];
-        pais.set(+d, ppid);
-        if (ehDiscordNome(comm)) { raiz.add(+d); continue; }
-        const cmd = fs.readFileSync('/proc/' + d + '/cmdline', 'utf8').split('\0').slice(0, 3).join(' ');
-        if (ehDiscordNome(cmd)) raiz.add(+d);
-      } catch (e) { /* o processo acabou */ }
+  if (buscandoDiscord) return buscandoDiscord;
+  buscandoDiscord = (async () => {
+    const fsp = fs.promises, pais = new Map(), raiz = new Set();
+    const ler = (f) => Promise.race([fsp.readFile(f, 'utf8'), new Promise((_, rej) => setTimeout(() => rej(new Error('lento')), 500))]);
+    let lista = []; try { lista = (await fsp.readdir('/proc')).filter((d) => /^\d+$/.test(d)); } catch (e) { /* sem /proc */ }
+    for (let k = 0; k < lista.length; k += 32) {
+      await Promise.all(lista.slice(k, k + 32).map(async (d) => {
+        try {
+          const st = await ler('/proc/' + d + '/stat'), fim = st.lastIndexOf(')');
+          const comm = st.slice(st.indexOf('(') + 1, fim), ppid = +st.slice(fim + 2).split(' ')[1];
+          pais.set(+d, ppid);
+          if (ehDiscordNome(comm)) { raiz.add(+d); return; }
+          const cmd = (await ler('/proc/' + d + '/cmdline')).split('\0').slice(0, 3).join(' ');
+          if (ehDiscordNome(cmd)) raiz.add(+d);
+        } catch (e) { /* o processo acabou (ou não respondeu) */ }
+      }));
     }
-  } catch (e) { /* sem /proc */ }
-  const set = new Set(raiz); let mudou = true;
-  while (mudou) { mudou = false; for (const [f, p] of pais) if (!set.has(f) && set.has(p)) { set.add(f); mudou = true; } }
-  cacheDiscord = { ate: Date.now() + 4000, pids: set };
-  return set;
+    const set = new Set(raiz); let mudou = true;
+    while (mudou) { mudou = false; for (const [f, p] of pais) if (!set.has(f) && set.has(p)) { set.add(f); mudou = true; } }
+    cacheDiscord = { ate: Date.now() + 4000, pids: set };
+    return set;
+  })().finally(() => { buscandoDiscord = null; });
+  return buscandoDiscord;
+}
+// o que já se sabe agora (sem esperar); se estiver velho, renova em segundo plano para a próxima passada
+function pidsDiscord() {
+  if (Date.now() >= cacheDiscord.ate) renovarDiscord().catch(() => {});
+  return cacheDiscord.pids;
 }
 const doDiscord = (si) => ehDiscordNome(si.nome) || ehDiscordNome(si.binario) || (si.pid && pidsDiscord().has(si.pid));
 
@@ -259,6 +271,7 @@ function criarLinux({ pidsProprios = () => [process.pid], emitirPCM = () => {}, 
         for (const i of [...s.movidos.keys()]) if (!lista.some((x) => x.indice === i)) s.movidos.delete(i); // o aplicativo fechou
       };
       try { for (const l of (await pactl(['list', 'short', 'sinks'])).split('\n')) { const p = l.split('\t'); if (p[1] === SINK) s.sinkIdx = p[0]; } } catch (e) { /* ok */ }
+      if (excluirDiscord) { try { await renovarDiscord(); } catch (e) { /* segue sem a lista */ } }
       await sincronizar();
       s.timer = setInterval(sincronizar, 2000); if (s.timer.unref) s.timer.unref();
       // Janela sem programa reconhecido (no Wayland só há o título, e um jogo raramente tem o nome do executável no título): em vez de
@@ -321,4 +334,4 @@ function criarLinux({ pidsProprios = () => [process.pid], emitirPCM = () => {}, 
   return { disponivel, listar, volume, mudo, capturar, parar, limparSincrono };
 }
 
-module.exports = { pidsDiscord, doDiscord, criarLinux, parsearSinkInputs, agrupar, chaveDe, pidsDaJanela, planejarLigacoes, tituloCasa };
+module.exports = { pidsDiscord, renovarDiscord, doDiscord, criarLinux, parsearSinkInputs, agrupar, chaveDe, pidsDaJanela, planejarLigacoes, tituloCasa };

@@ -84,7 +84,43 @@
   }
 
   // o servidor sabe quem está na chamada da conversa (para "Chamada em andamento — Entrar" e para registrar no chat quanto durou)
-  const avisarServidor = (acao, extra = {}, c = ch) => (c ? API.req(`conv/${c.cid}/chamada`, { acao, id: c.id, dev: H.dev || '', ...extra }).then((r) => { if (acao !== 'sair' && acao !== 'cancelar') c.noServidor = true; return r; }) : Promise.resolve(null));
+  const avisarServidor = (acao, extra = {}, c = ch) => {
+    if (!c) return Promise.resolve(null);
+    if (acao === 'sair' || acao === 'cancelar') return sairNoServidor(c, acao);
+    c.avisando = (c.avisando || 0) + 1;
+    return API.req(`conv/${c.cid}/chamada`, { acao, id: c.id, dev: H.dev || '', ...extra }).then((r) => {
+      c.noServidor = true;
+      // (1.0.8) saiu da chamada enquanto o "entrar" ainda estava a caminho: o servidor acabou de pôr você nela. Sai de novo (antes ficava
+      // uma chamada fantasma com você dentro, a faixa "Passar para este aparelho" e ninguém conseguia encerrar)
+      if (c !== ch) sairNoServidor(c, 'sair');
+      return r;
+    }).finally(() => { c.avisando--; });
+  };
+  // (1.0.8) sair da chamada no servidor SEMPRE chega: sem internet na hora, tenta de novo (logo, quando a conexão volta e por até 3 minutos).
+  // Antes um "sair" perdido deixava a chamada aberta para todo mundo, com você dentro
+  const saidas = new Map(); // cid -> { c, acao, ate, t }
+  function sairNoServidor(c, acao) {
+    const k = c.cid + ':' + c.id;
+    const v = saidas.get(k) || { c, acao, ate: Date.now() + 180000, n: 0 };
+    v.acao = acao; saidas.set(k, v); clearTimeout(v.t);
+    const tentar = () => API.req(`conv/${c.cid}/chamada`, { acao: v.acao, id: c.id, dev: H.dev || '' }, undefined, { ms: 8000 })
+      .then((r) => { saidas.delete(k); clearTimeout(v.t); return r; })
+      .catch((e) => {
+        if (e && e.status && e.status !== 429 && e.status < 500) { saidas.delete(k); return null; } // o servidor respondeu (chamada já acabou etc.)
+        if (Date.now() < v.ate && saidas.get(k) === v) { clearTimeout(v.t); v.t = setTimeout(tentar, Math.min(10000, 1000 * 2 ** Math.min(4, v.n++))); }
+        return null;
+      });
+    return tentar();
+  }
+  A.evt.on('hub:conectou', () => { for (const v of saidas.values()) { clearTimeout(v.t); v.t = setTimeout(() => sairNoServidor(v.c, v.acao), 200); } });
+  // (1.0.8) a faixa da conversa viu que o servidor acha que ESTE aparelho está numa chamada em que ele não está: avisa que saiu
+  const fantasmas = new Map();
+  CH.sairFantasma = (cid, id) => {
+    if (ch && ch.cid === cid) return; const k = cid + ':' + id;
+    if (Date.now() - (fantasmas.get(k) || 0) < 8000) return; fantasmas.set(k, Date.now());
+    A.log.aviso('chamada: o servidor achava que este aparelho ainda estava na chamada; avisando que saiu');
+    sairNoServidor({ cid, id }, 'sair');
+  };
   CH.ativaId = () => (ch ? ch.id : null);
   CH.compartilhando = () => !!(ch && ch.tela);
   CH.chatVisivel = (cid) => !!(ch && ch.cid === cid && ch.modo === 'max' && ch.ui && ch.ui.chatAberto && ch.ui.chatAberto() && !document.hidden); // (0.7.0) o chat da conversa aberto dentro da chamada
@@ -117,10 +153,13 @@
     }
     A.evt.emit('chamada:entrou', { cid: c.id });
     if (canalVoz) { if (ch === meu) { A.som.tocar('cham-entrei'); vigiarSozinho(); } return; }
-    ch.timers.push(setTimeout(() => { if (ch === meu && !ch.pares.size) { A.ui.toast(T('Ninguém atendeu.', 'Nobody answered.')); CH.desligar(); } }, 45000));
+    // (1.0.8) só se ninguém atendeu MESMO: antes, se a conexão com quem atendeu estivesse caída na hora (internet oscilando), a chamada
+    // inteira era desligada com "Ninguém atendeu" 45 s depois de ligar
+    ch.timers.push(setTimeout(() => { if (ch === meu && !ch.pares.size && !ch.inicio && !(ch.anunciados && ch.anunciados.size)) { A.ui.toast(T('Ninguém atendeu.', 'Nobody answered.')); CH.desligar(); } }, 45000));
   };
   // entrar numa chamada que já está acontecendo (a faixa "Chamada em andamento — Entrar" do Aero Talk)
   CH.entrarNa = async (c, video = false, ligarSeAcabou = false) => {
+    if (c && !c.cham) c = conversa(c.id) || c; // (1.0.8) a lista foi refeita: a chamada está na conversa nova
     if (!c || !c.cham) return;
     if (ch && ch.id === c.cham.id) { CH.modo('max'); return; }
     if (ch) CH.desligar();
@@ -151,7 +190,13 @@
   // o Hub reconectou (o aparelho ganhou outro id): continua na chamada com o id novo
   A.evt.on('hub:eu', () => {
     if (ch && ch.pronto && !ch.saindo) { const c = ch; avisarServidor('entrar', { retomar: true }).then((r) => adotarId(c, r)).catch(() => {}); }
-    if (ch) for (const p of ch.pares.values()) if (p.caiuDesde && p.pc.signalingState === 'stable') ofertar(p, true).catch(() => {}); // (0.7.4) o sinal voltou: tenta já
+    // (0.7.4) o sinal voltou: tenta já. (1.0.8) Também com quem tinha uma oferta presa (mandada com a conexão já morta): ela é desfeita e vai
+    // uma nova. As ofertas que ficaram na fila para quem está caído saem dela (vai a nova no lugar)
+    if (ch) {
+      const caidos = new Set([...ch.pares.values()].filter((p) => p.caiuDesde || p.pc.connectionState !== 'connected').map((p) => p.codigo));
+      if (ch.filaSinal && caidos.size) ch.filaSinal = ch.filaSinal.filter(({ m }) => !(caidos.has(m.para) && /^(oferta|ice|reconectar)$/.test(m.dados && m.dados.t)));
+      for (const p of ch.pares.values()) if (caidos.has(p.codigo) && p.anunciado) refazerRota(p, true);
+    }
   }); // (0.7.0) volta sem o aviso de "iniciou uma chamada"
 
   // ---------- o telefone tocando: um cartão no canto ----------
@@ -245,6 +290,7 @@
     if (eu() && e.de === eu().codigo) return;
     const chave = e.de + '/' + e.deDev;
     let par = ch.pares.get(chave);
+    if (par && par.caiuDesde && !par.sinalAposQueda) par.sinalAposQueda = Date.now(); // (1.0.8) o sinal dele voltou: dá um tempo para o caminho refeito pegar
     // (0.6.1) a pessoa saiu e voltou (e o aviso de saída se perdeu): a conexão antiga, com o som dela, sai antes de tudo. Antes o "entrar"
     // novo era ignorado e a conexão velha se misturava com a nova: imagem toda quebrada e áudio robótico e estourado (tocando dobrado)
     if (par && d.s && par.sessao && d.s !== par.sessao) { if (d.t !== 'entrar' && d.t !== 'oferta') return; removerPar(par, { semSom: true }); par = null; }
@@ -256,7 +302,8 @@
       // a oferta dele já chegou (cruzou com o "entrar"): seguimos com ela. (0.7.4) Mas se a conexão com ele está caída, o "entrar" é ele
       // refazendo a conexão do zero: a velha sai e começa uma nova (antes era ignorado e os dois ficavam presos numa conexão morta)
       if (par && !(par.caiuDesde || Date.now() - par.criado > 15000)) return;
-      if (par && par.pc.connectionState === 'connected') return;
+      // (1.0.8) "refazer": do lado de lá a conexão já foi jogada fora; a daqui, mesmo parecendo ligada, não leva a lugar nenhum
+      if (par && par.pc.connectionState === 'connected' && !d.refazer) return;
       if (par) { removerPar(par, { semSom: true }); par = null; }
       par = criarPar(e, d); await ofertar(par);
     } else if (d.t === 'oferta') {
@@ -297,6 +344,8 @@
         vigiarSozinho();
       }
     } else if (d.t === 'reconectar' && par) { // (0.7.4) do lado de lá a conexão caiu: refaz o caminho (ICE) daqui
+      // (1.0.8) a conexão daqui já fechou (o navegador a matou sem avisar): não há caminho para refazer, então pede uma conexão nova
+      if (par.pc.signalingState === 'closed' || par.pc.connectionState === 'closed') { refazerPar(par); return; }
       if (par.pc.connectionState !== 'connected' && par.pc.signalingState === 'stable') await ofertar(par, true);
     } else if (d.t === 'estado' && par) { lerEstado(par, d); pintarTudo(); }
     else if (d.t === 'ms' && par) msDoPar(par, d.v);
@@ -464,7 +513,7 @@
           // (1.0.7) a tela de quem compartilha volta na hora: pede um quadro inteiro já (sem ele a imagem ficava parada até o próximo)
           if (par.tela) setTimeout(() => { if (ch && ch.pares.get(par.chave) === par) { par.pediuQuadro = Date.now(); pedirQuadro(par, 'tela', par.rxJogo || (par.tr && par.tr.tela)); } }, 250);
         }
-        par.caiuDesde = 0; par.refez = false;
+        par.caiuDesde = 0; par.refez = false; par.sinalAposQueda = 0;
         if (ch.saindo) { ch.saindo = false; pararToque(); }
         if (!par.anunciado) { par.anunciado = true; if (!ch.anunciados) ch.anunciados = new Set(); if (!ch.anunciados.has(par.codigo)) { ch.anunciados.add(par.codigo); A.som.tocar(A.extras ? A.extras.somEntrou(par.codigo) : 'cham-entrou'); } } // (0.7.0) outra pessoa entrou
         if (!ch.inicio) ch.inicio = Date.now();
@@ -498,11 +547,16 @@
       if (!ch || ch.pares.get(par.chave) !== par || par.pc.connectionState === 'connected') { clearInterval(par.reT); par.reT = 0; return; }
       const t = Date.now() - par.caiuDesde;
       if (t > 120000) { clearInterval(par.reT); par.reT = 0; removerPar(par); vigiarSozinho(); return; }
-      if (t > 10000 && !par.refez) { refazerPar(par); return; }
+      // (1.0.8) refazer do zero tira a pessoa da tela até a conexão nova ficar pronta. Só vale quando dá para falar com ela (o sinal dela chegou
+      // depois da queda e a conexão com o servidor está de pé). Sem isso a pessoa ficava sumida da chamada (e você para ela) enquanto a
+      // internet oscilava; agora ela continua na tela, "reconectando", e volta na hora em que a internet voltar
+      if (t > 10000 && !par.refez && H.pronto && par.sinalAposQueda && Date.now() - par.sinalAposQueda > 8000) { refazerPar(par); return; }
+      if (t > 3000 && !H.pronto) return;
       if (par.pc.signalingState === 'stable') ofertar(par, true).catch(() => {});
       sinal(par.codigo, par.dev, { t: 'reconectar' }); // o outro lado também tenta (quem conseguir primeiro, vale)
     };
     // (1.0.7) começa na hora e tenta a cada 3 s (antes 2 s parado e depois a cada 5 s)
+    if (H.conferir) H.conferir(); // (1.0.8) a conexão com o servidor também pode ter morrido: confere já (é por ela que a chamada se refaz)
     clearTimeout(par.caiuT); par.caiuT = setTimeout(tentar, 150);
     clearInterval(par.reT); par.reT = setInterval(tentar, 3000);
   }
@@ -513,7 +567,7 @@
     const { codigo, dev } = par;
     if (API.turn) (ch.relayPara = ch.relayPara || new Set()).add(codigo); // a direta não deu: a conexão nova vai pelo retransmissor
     removerPar(par, { semSom: true });
-    sinal(codigo, dev, { t: 'entrar', ...meuEstado() });
+    sinal(codigo, dev, { t: 'entrar', refazer: 1, ...meuEstado() });
     vigiarSozinho();
   }
   // (1.0.7) a voz parou de chegar com a conexão ainda "ligada" (a internet oscilou, o celular trocou de antena ou de Wi-Fi): o navegador só
@@ -526,7 +580,16 @@
     if (par.audParado < 2 || par.caiuDesde || Date.now() - (par.reinicioRapido || 0) < 6000) return;
     par.reinicioRapido = Date.now();
     A.log.aviso('chamada: a voz de', par.codigo, 'parou de chegar: refazendo o caminho');
-    if (par.pc.signalingState === 'stable') ofertar(par, true).catch(() => {});
+    refazerRota(par);
+  }
+  // (1.0.8) refazer o caminho (ICE) passa pela MESMA fila das ofertas e respostas: na 1.0.7 ele ofertava por fora, ao mesmo tempo que a tela
+  // que começava a ser mostrada renegociava, e as duas ofertas se atropelavam (o mesmo problema que a fila resolveu na 1.0.3)
+  function refazerRota(par, desfazer) {
+    cadeia = cadeia.then(async () => {
+      if (!ch || ch.pares.get(par.chave) !== par) return;
+      if (desfazer && par.pc.signalingState === 'have-local-offer' && par.pc.currentRemoteDescription) await par.pc.setLocalDescription({ type: 'rollback' });
+      if (par.pc.signalingState === 'stable') await ofertar(par, true);
+    }).catch((e) => A.log.aviso('chamada: refazer o caminho', e));
     sinal(par.codigo, par.dev, { t: 'reconectar' });
   }
   // (1.0.7) a rede do aparelho mudou (Wi-Fi <-> dados, voltou a internet): o caminho velho morreu. Refaz já, sem esperar o navegador notar
@@ -535,12 +598,17 @@
     for (const par of ch.pares.values()) {
       if (!par.anunciado || Date.now() - (par.reinicioRapido || 0) < 2500) continue;
       par.reinicioRapido = Date.now();
-      if (par.pc.signalingState === 'stable') ofertar(par, true).catch(() => {});
-      sinal(par.codigo, par.dev, { t: 'reconectar' });
+      refazerRota(par);
     }
   };
   addEventListener('online', () => setTimeout(redeMudou, 300));
-  try { if (navigator.connection && navigator.connection.addEventListener) navigator.connection.addEventListener('change', () => setTimeout(redeMudou, 300)); } catch (_) { /* ok */ }
+  // (1.0.8) o "change" da conexão dispara também quando só a ESTIMATIVA de velocidade ou de atraso muda, e começar a mostrar a tela mexe
+  // nela: a 1.0.7 refazia o caminho de todo mundo a cada oscilação, justamente ao compartilhar. Agora só quando o TIPO de rede muda de
+  // verdade (Wi-Fi <-> dados, no celular; o PC não informa o tipo, então ali vale só o "online" acima e a voz parada)
+  try {
+    const cx = navigator.connection; let tipoAnt = cx && cx.type;
+    if (cx && cx.addEventListener) cx.addEventListener('change', () => { const tp = cx.type; if (!tp || tp === tipoAnt) return; tipoAnt = tp; setTimeout(redeMudou, 300); });
+  } catch (_) { /* ok */ }
   CH._recuperar = recuperar; CH._paresReais = () => (ch ? [...ch.pares.values()] : []); // para os testes
 
   // o som dos amigos vai pelo mesmo caminho da sala (volume geral, vozes, transmissões e saída escolhida)
@@ -636,6 +704,22 @@
     if (A.receptor && tr && A.receptor.pedirInteiro(tr.receiver)) return;
     if (Date.now() - (par.pediuQuadroSinal || 0) < 15000) return; par.pediuQuadroSinal = Date.now();
     sinal(par.codigo, par.dev, { t: 'quadro', papel });
+  }
+  // (1.0.8) QUEM RECEBE: a imagem congelou. Os dados da tela continuam chegando, mas nenhum quadro novo sai do decodificador (ele perdeu a
+  // referência numa queda e espera um quadro inteiro que não vem). Em ~4 s pede um quadro inteiro; em ~8 s pede para refazer o envio SÓ para
+  // você (os outros que assistem não são afetados). Antes a tela ficava parada até quem compartilha parar e mostrar de novo
+  async function vigiarCongelada(par) {
+    const tr = par.rxJogo || (par.tr && par.tr.tela);
+    if (!par.tela || !par.midia.tela || !tr || !tr.receiver) { par.congN = 0; return; }
+    const ctlR = A.receptor && A.receptor.de && A.receptor.de(tr.receiver); if (ctlR && ctlR.proprio) { par.congN = 0; return; }
+    let dec = -1, pac = -1;
+    try { (await tr.receiver.getStats()).forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'video') { dec = x.framesDecoded || 0; pac = x.packetsReceived || 0; } }); } catch (_) { return; }
+    const ant = par.congAnt; par.congAnt = { dec, pac };
+    if (!ant || dec < 0) return;
+    if (dec > ant.dec || pac - ant.pac < 20) { par.congN = 0; return; } // andando, ou nada chegando (tela parada de quem mostra: normal)
+    const n = par.congN = (par.congN || 0) + 1;
+    if (n === 2) { A.log.aviso('tela da chamada: a imagem de', par.codigo, 'congelou (chegam dados, nenhum quadro novo): pedindo um quadro inteiro'); par.pediuQuadro = Date.now(); pedirQuadro(par, 'tela', tr); }
+    if (n === 4 || n === 14) { A.log.aviso('tela da chamada: a imagem de', par.codigo, 'continua congelada: pedindo para refazer o envio'); sinal(par.codigo, par.dev, { t: 'telaPreta' }); }
   }
   // (0.7.6) QUEM RECEBE: tela toda verde é o decodificador de H.264 montando a imagem sem a referência (cada ponto zerado vira esse verde, e só
   // o que se mexe aparece, como o cursor). Vendo isso seguido, avisa quem envia (primeiro um quadro inteiro; se continuar, outro codificador)
@@ -1019,6 +1103,7 @@
     for (const par of c.pares.values()) { try { par.pc.close(); } catch (_) { /* ok */ } Object.values(par.som || {}).forEach((s) => s.parar()); }
     [c.mic, c.cam].forEach((t) => t && t.stop());
     largarMic();
+    CH._telaCheia = null; // (1.0.8) não segura a janela (e o chat) da chamada que acabou
     if (c.ui) { c.ui.limpar(); const el = c.ui.el; el.classList.add('saindo'); setTimeout(() => el.remove(), 320); document.documentElement.removeAttribute('data-cham-max'); document.documentElement.removeAttribute('data-cham-jogo'); }
     if (som) A.som.tocar('cham-sai'); // (0.7.0) o som de sair
     A.evt.emit('chamada:fim');
@@ -1052,9 +1137,28 @@
   A.evt.on('chamada:entrou', () => { [400, 3000].forEach((t) => setTimeout(() => { if (ch) fundoCel(true); }, t)); });
   A.evt.on('chamada:fim', () => fundoCel(false));
   A.evt.on('chamada:entrou', () => { if (!vivaPlugin()) return; [0, 900, 2500, 6000].forEach((t) => setTimeout(() => { if (ch) vivaAplicar(vivaLigado()); }, t)); });
+  // (1.0.8) celular: o Android pausa o motor de som do app (foi para o fundo, outro app pegou o som, o microfone reiniciou) e desfaz o viva-voz
+  // sozinho; a pessoa ficava sem ouvir ninguém até sair da chamada. Durante a chamada, confere a cada 2 s e retoma o que o sistema desfez
+  let vigiaSomCel = 0, ultViva = 0;
+  const conferirSomCel = (forcarViva) => {
+    if (!ch) return;
+    const c = A.som.ctx;
+    if (c && c.state !== 'running' && c.state !== 'closed') { A.log.aviso('chamada: o som do app estava ' + c.state + ', retomando'); c.resume().catch(() => {}); try { S().reativarAudio(); } catch (_) { /* ok */ } }
+    if (vivaPlugin() && (forcarViva || Date.now() - ultViva > 8000)) { ultViva = Date.now(); vivaAplicar(vivaLigado()); }
+  };
+  A.evt.on('chamada:entrou', () => { if (!A.plat.celular) return; clearInterval(vigiaSomCel); vigiaSomCel = setInterval(() => conferirSomCel(false), 2000); });
+  A.evt.on('chamada:fim', () => { clearInterval(vigiaSomCel); vigiaSomCel = 0; });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && ch && A.plat.celular) conferirSomCel(true); });
   // (0.6.9) o servidor tirou um aparelho da chamada (o app dele fechou, a internet caiu): ele sai da tela na hora, com a tela compartilhada
   // dele (antes ficava a imagem parada por até 20 s, até a conexão direta desistir)
+  let retomouEm = 0;
   A.evt.on('hub:chamada-estado', (e) => {
+    // (1.0.8) o servidor tirou ESTE aparelho da chamada (ficou sem internet mais que o tempo de espera) mas ele continua nela: volta sozinho,
+    // sem aviso de "iniciou uma chamada" (antes ficava numa chamada só dele até sair e entrar de novo)
+    if (ch && e && e.cid === ch.cid && ch.noServidor && !ch.avisando && H.dev && (!e.cham || (e.cham.id === ch.id && Array.isArray(e.cham.devs) && !e.cham.devs.includes(H.dev))) && Date.now() - retomouEm > 5000) {
+      retomouEm = Date.now(); const c = ch; A.log.aviso('chamada: o servidor não tinha mais este aparelho na chamada; voltando');
+      avisarServidor('entrar', { retomar: true }, c).then((r) => adotarId(c, r)).catch(() => {});
+    }
     if (!ch || !e || e.cid !== ch.cid || !e.cham || e.cham.id !== ch.id || !Array.isArray(e.cham.devs)) return;
     const devs = new Set(e.cham.devs);
     for (const par of [...ch.pares.values()]) if (par.dev && !devs.has(par.dev) && Date.now() - (par.criado || 0) > 8000) { removerPar(par); vigiarSozinho(); }
@@ -1228,7 +1332,7 @@
       let aud = -1;
       try { const r = await par.pc.getStats(); aud = 0; r.forEach((x) => { if (x.type === 'candidate-pair' && x.nominated && x.currentRoundTripTime != null) par.rtt = x.currentRoundTripTime * 1000; if (x.type === 'inbound-rtp' && x.kind === 'audio') aud += x.packetsReceived || 0; }); } catch (_) { /* ok */ }
       vozParada(par, aud);
-      if (pesado) { if (ch && ch.tela) prioridades(par); vigiarPerda(par); vigiarVerde(par); vigiarPreto(par); } // (só com a tela no ar, como antes)
+      if (pesado) { if (ch && ch.tela) prioridades(par); vigiarPerda(par); vigiarVerde(par); vigiarPreto(par); vigiarCongelada(par); } // (só com a tela no ar, como antes)
       if (par.rtt && (!melhor || par.rtt < melhor)) melhor = par.rtt;
     }
     if (!ch || !ch.ui) return;
@@ -1316,11 +1420,14 @@
   // (0.7.2) o volume de uma pessoa a partir de outro lugar (botão direito na foto dela na faixa da chamada do chat)
   // (0.9.1) no Android, vídeo ainda sem imagem mostrava o "play" cinza gigante do sistema (ex.: ao sair e voltar para a chamada); agora fica
   // transparente e a tela aparece assim que chega o primeiro quadro. Tudo só em quem assiste: nada muda na transmissão de quem compartilha
-  function tocarQuandoChegar(v, st) {
+  function tocarQuandoChegar(video, st) {
     const t = st && st.getVideoTracks()[0]; if (!t) return;
-    const ir = () => { if (v.srcObject === st && v.paused) v.play().catch(() => {}); };
+    // (1.0.8) a trilha pode durar mais que o vídeo (a tela some e volta, a chamada acaba): ela não segura o vídeo velho na memória (nenhuma
+    // função aqui guarda o vídeo direto, só a referência fraca; senão o vídeo prendia a janela da chamada antiga inteira)
+    const vr = typeof WeakRef === 'function' ? new WeakRef(video) : { v: video, deref() { return this.v; } };
+    const ir = () => { const v = vr.deref(); if (!v || v.srcObject !== st) { t.removeEventListener('unmute', ir); return; } if (v.paused) v.play().catch(() => {}); };
     t.addEventListener('unmute', ir);
-    setTimeout(() => { if (v.srcObject === st && v.readyState < 2 && t.readyState === 'live') { v.srcObject = null; v.srcObject = st; v.play().catch(() => {}); } }, 2500);
+    setTimeout(() => { const v = vr.deref(); if (v && v.srcObject === st && v.readyState < 2 && t.readyState === 'live') { v.srcObject = null; v.srcObject = st; v.play().catch(() => {}); } }, 2500);
   }
   CH.volumePessoa = (codigo, ancora) => { const par = ch && [...ch.pares.values()].find((p) => p.codigo === codigo); if (par) volumePessoa(par, ancora); return !!par; };
   // quem aparece grande (o "palco"):

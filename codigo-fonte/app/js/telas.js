@@ -459,7 +459,7 @@
       for (const k of ['zona', 'zonaBaixo']) { para.dataset[k] = de.dataset[k] || ''; delete de.dataset[k]; }
       if (rec && document.activeElement && topo.contains(document.activeElement)) { const st = bordaTopo.querySelector('.ar-seta'); if (st) st.focus({ preventScroll: true }); }
     };
-    if (bordaTopo) { zonaTopo(); const offZ = A.evt.on('arranjo', () => { if (!casa.isConnected) { offZ(); return; } zonaTopo(); }); }
+    if (bordaTopo) { zonaTopo(); A.evt.vivo(casa, 'arranjo', () => { if (casa.isConnected) zonaTopo(); }); }
     const offR = A.evt.on('perfil', () => { const r = eubloco.querySelector('.eu-recado'); if (r && API.eu) r.textContent = API.eu.bio || ''; });
     // botão direito num espaço vazio da barra (ou X no controle): recolher e mudar de lugar sem arrastar
     topo.addEventListener('contextmenu', (e) => { if (!A.arranjo || true || e.defaultPrevented || e.target.closest('[data-menu]') !== topo) return; A.arranjo.menuPeca(e, 'topo'); });
@@ -618,7 +618,7 @@
       };
       addEventListener('pointermove', mv, { passive: false }); addEventListener('pointerup', fim); addEventListener('pointercancel', fim);
     });
-    const offB = A.evt.on('arranjo', (x) => { if (!casa.isConnected) { offB(); return; } if (x && x.peca === 'barra') { abrirDoca(false); remontar(); } else posicionarTopo(); });
+    const offB = A.evt.vivo(casa, 'arranjo', (x) => { if (!casa.isConnected) return; if (x && x.peca === 'barra') { abrirDoca(false); remontar(); } else posicionarTopo(); });
     let aba = null, limparAba = null, montagem = 0, abaViva = null;
     // (0.8.7) abas que ficam guardadas (escondidas) em vez de desmontar: voltar para elas não recarrega a interface
     const GUARDAR = new Set(['talk', 'config']), guardadas = new Map();
@@ -736,7 +736,8 @@
     offs.push(A.evt.on('hub:presenca', ({ p, novo }) => {
       // (0.6.0) só para os amigos em que você ligou "Avisar quando ficar online" (no perfil deles), e só quando a pessoa chega (o 1º aparelho)
       const a = H.amigos.find((x) => x.codigo === p.codigo);
-      if (novo && a && a.avisarOnline && p.estado === 'online' && H.dispositivosDe(p.codigo).length === 1 && !U.naoPerturbe(p.codigo)) { U.toast(h('span', {}, h('b', {}, a.apelido || p.nome), ' ', T('ficou online', 'is now online')), { avatar: p, som: 'online', ms: 3600 }); U.notificar(a.apelido || p.nome, T('ficou online', 'is now online')); }
+      // (1.0.8) quem estava online há menos de 2 minutos só oscilou (a internet dela, ou a sua, piscou): não é "ficou online"
+      if (novo && a && a.avisarOnline && p.estado === 'online' && H.dispositivosDe(p.codigo).length === 1 && !U.naoPerturbe(p.codigo) && !(Date.now() - (H.vistoEm.get(p.codigo) || 0) < 120000)) { U.toast(h('span', {}, h('b', {}, a.apelido || p.nome), ' ', T('ficou online', 'is now online')), { avatar: p, som: 'online', ms: 3600 }); U.notificar(a.apelido || p.nome, T('ficou online', 'is now online')); }
     }));
     offs.push(A.evt.on('hub:sessao-invalida', () => dados.sair && dados.sair()));
     const ciclar = (d) => {

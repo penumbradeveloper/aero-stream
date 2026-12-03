@@ -478,6 +478,61 @@
   // (1.0.7) várias telas numa imagem só, cada uma no lugar em que fica na mesa. Captura cada monitor (o som só no primeiro) e desenha
   // tudo num quadro do tamanho da área de todas (sem passar de 4096x2304 nem do dobro de pixels da qualidade escolhida).
   // É só o que sai daqui: a captura de cada tela continua a mesma, e quem assiste recebe uma imagem comum.
+  // o trabalhador da montagem: recebe os quadros de cada tela, desenha numa tela fora da página e entrega o quadro final para a transmissão.
+  // Cada quadro recebido é desenhado e solto na hora (não segura a memória da captura); tela parada = só um quadro de meio em meio segundo
+  function trabalhadorTelas() {
+    let timer = 0, escritor = null; const leitores = [];
+    onmessage = (ev) => {
+      const d = ev.data;
+      if (d.t === 'fim') { clearInterval(timer); leitores.forEach((r) => { try { r.cancel().catch(() => {}); } catch (_) {} }); try { escritor && escritor.close().catch(() => {}); } catch (_) {} return; }
+      if (d.t !== 'ini') return;
+      const cv = new OffscreenCanvas(d.w, d.h), cx = cv.getContext('2d', { alpha: false });
+      cx.fillStyle = '#000'; cx.fillRect(0, 0, d.w, d.h); cx.imageSmoothingQuality = 'high';
+      escritor = d.saida.getWriter();
+      const novos = d.entradas.map(() => null);
+      d.entradas.forEach((rs, i) => {
+        const r = rs.getReader(); leitores.push(r);
+        (async () => { for (;;) { let x; try { x = await r.read(); } catch (_) { return; } if (x.done) return; if (novos[i]) novos[i].close(); novos[i] = x.value; } })();
+      });
+      let ultSaida = 0;
+      timer = setInterval(() => {
+        const agora = performance.now(); let mudou = false;
+        for (let i = 0; i < novos.length; i++) {
+          const q = novos[i]; if (!q) continue; novos[i] = null;
+          const p = d.pos[i];
+          try { cx.drawImage(q, p.x, p.y, p.w, p.h); mudou = true; } catch (_) { /* quadro inválido */ }
+          q.close();
+        }
+        if (!mudou && agora - ultSaida < 500) return;
+        if (escritor.desiredSize !== null && escritor.desiredSize <= 0) return; // a transmissão ainda não pegou o anterior: não acumula
+        let vf; try { vf = new VideoFrame(cv, { timestamp: Math.round(agora * 1000) }); } catch (_) { return; }
+        ultSaida = agora;
+        escritor.write(vf).catch(() => { try { vf.close(); } catch (_) {} });
+      }, Math.round(1000 / d.fps));
+    };
+  }
+  let urlTelas = '';
+  function montarFora(subs, cw, ch, p) {
+    if (typeof MediaStreamTrackProcessor !== 'function' || typeof MediaStreamTrackGenerator !== 'function' || typeof OffscreenCanvas !== 'function' || typeof VideoFrame !== 'function') return null;
+    let w = null, ger = null;
+    try {
+      if (!urlTelas) urlTelas = URL.createObjectURL(new Blob(['(' + trabalhadorTelas.toString() + ')()'], { type: 'text/javascript' }));
+      ger = new MediaStreamTrackGenerator({ kind: 'video' });
+      const entradas = subs.map((x) => new MediaStreamTrackProcessor({ track: x.st.getVideoTracks()[0], maxBufferSize: 1 }).readable);
+      w = new Worker(urlTelas);
+      const fps = Math.max(5, Math.min(60, p.fps || 30));
+      w.postMessage({ t: 'ini', w: cw, h: ch, fps, pos: subs.map((x) => ({ x: x.x, y: x.y, w: x.w, h: x.h })), entradas, saida: ger.writable }, [...entradas, ger.writable]);
+      // as <video> de cada tela não são mais usadas (o trabalhador lê os quadros direto)
+      subs.forEach((x) => { x.vivo = false; try { x.v.pause(); x.v.srcObject = null; } catch (_) {} });
+      let feito = false;
+      const encerrar = () => { if (feito) return; feito = true; try { w.postMessage({ t: 'fim' }); } catch (_) {} setTimeout(() => { try { w.terminate(); } catch (_) {} }, 1000); };
+      return { saida: new MediaStream([ger]), encerrar };
+    } catch (e) {
+      A.log.aviso('várias telas: montagem à parte indisponível, montando aqui', e && e.message);
+      try { if (w) w.terminate(); } catch (_) {} try { if (ger) ger.stop(); } catch (_) {}
+      return null;
+    }
+  }
   async function comporTelas({ fonte, preset, audio }) {
     const ms = (fonte.monitores || []).filter((m) => m && m.id && m.w > 0 && m.h > 0);
     if (ms.length < 2) return capturarTela({ fonteId: ms[0] && ms[0].id, fonte: ms[0] ? { id: ms[0].id, nome: ms[0].nome, tipo: 'tela' } : null, preset, audio });
@@ -487,7 +542,7 @@
     const esc = Math.min(1, 4096 / W, 2304 / H, Math.sqrt((p.larg * p.alt * 2) / (W * H)));
     const cw = Math.max(2, Math.round(W * esc / 2) * 2), ch = Math.max(2, Math.round(H * esc / 2) * 2);
     const subs = [];
-    const parar = () => subs.forEach((x) => { try { x.st.getTracks().forEach((t) => t.stop()); } catch (_) {} try { x.v.srcObject = null; } catch (_) {} });
+    const parar = () => subs.forEach((x) => { x.vivo = false; try { x.st.getTracks().forEach((t) => t.stop()); } catch (_) {} try { x.v.srcObject = null; } catch (_) {} });
     try {
       for (let i = 0; i < ms.length; i++) {
         const m = ms[i], w = Math.max(2, Math.round(m.w * esc)), h = Math.max(2, Math.round(m.h * esc));
@@ -495,14 +550,33 @@
         const st = await capturarTela({ fonteId: m.id, fonte: { id: m.id, nome: m.nome, tipo: 'tela' }, preset: { larg: Math.max(w, 320), alt: Math.max(h, 180), fps: p.fps }, audio: i === 0 && audio });
         const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = new MediaStream(st.getVideoTracks());
         v.play().catch(() => {});
-        subs.push({ st, v, x: Math.round((m.x - x0) * esc), y: Math.round((m.y - y0) * esc), w, h });
+        // (1.0.8) cada tela avisa quando chega um quadro novo: o quadro final só é redesenhado quando alguma mudou (tela parada = nada a fazer)
+        const sub = { st, v, x: Math.round((m.x - x0) * esc), y: Math.round((m.y - y0) * esc), w, h, novo: true, vivo: true };
+        if (v.requestVideoFrameCallback) { const marcar = () => { if (!sub.vivo) return; sub.novo = true; v.requestVideoFrameCallback(marcar); }; v.requestVideoFrameCallback(marcar); } else sub.sempre = true;
+        subs.push(sub);
       }
     } catch (e) { parar(); throw e; }
     if (window.aero && window.aero.escolherMonitores) { try { await window.aero.escolherMonitores(ms.map((m) => m.display)); } catch (_) {} }
+    // (1.0.8) a montagem roda num trabalhador à parte (worker): na 1.0.7 ela desenhava as telas no MESMO lugar em que roda a interface, e num
+    // PC mais fraco (ou com jogo/vídeo nas telas) a interface ficava sem vez e o app parecia congelado. Sem esses recursos, monta aqui como antes
+    const fora = montarFora(subs, cw, ch, p);
+    if (fora) {
+      const { saida, encerrar } = fora, vt = saida.getVideoTracks()[0];
+      try { vt.contentHint = A.cfg.v.host.modo === 'jogo' ? 'motion' : 'detail'; } catch (_) {}
+      subs[0].st.getAudioTracks().forEach((t) => saida.addTrack(t));
+      const fim = () => { encerrar(); parar(); };
+      const pararOrig = vt.stop.bind(vt);
+      vt.stop = () => { fim(); pararOrig(); };
+      subs.forEach((x) => x.st.getVideoTracks().forEach((t) => t.addEventListener('ended', () => { if (vt.readyState === 'live') { fim(); pararOrig(); vt.dispatchEvent(new Event('ended')); } })));
+      S.local.superficie = 'monitor'; S.local.fonte = fonte; S.local.composta = true;
+      return saida;
+    }
     const cv = document.createElement('canvas'); cv.width = cw; cv.height = ch;
-    const cx = cv.getContext('2d', { alpha: false, desynchronized: true });
+    // (1.0.8) sem "desynchronized": o quadro não aparece na tela (só vai para a transmissão), então esse modo de baixa latência não ajuda e só arrisca problema de driver
+    const cx = cv.getContext('2d', { alpha: false });
     cx.fillStyle = '#000'; cx.fillRect(0, 0, cw, ch); cx.imageSmoothingQuality = 'high';
-    const desenhar = () => { for (const x of subs) if (x.v.readyState >= 2) { try { cx.drawImage(x.v, x.x, x.y, x.w, x.h); } catch (_) {} } };
+    let ultTudo = 0; // de meio em meio segundo redesenha tudo mesmo parado: quem entra depois (ou pede um quadro inteiro) recebe a imagem logo
+    const desenhar = () => { const agora = performance.now(), tudo = agora - ultTudo > 500; if (tudo) ultTudo = agora; for (const x of subs) if ((tudo || x.novo || x.sempre) && x.v.readyState >= 2) { x.novo = false; try { cx.drawImage(x.v, x.x, x.y, x.w, x.h); } catch (_) {} } };
     const fps = Math.max(5, Math.min(60, p.fps || 30));
     const timer = setInterval(desenhar, Math.round(1000 / fps));
     const saida = cv.captureStream(fps), vt = saida.getVideoTracks()[0];

@@ -268,7 +268,7 @@
       seta.title = T('Mostrar de novo (clique ou arraste)', 'Show again (click or drag)'); seta.tabIndex = rec ? 0 : -1; seta.setAttribute('aria-hidden', rec ? 'false' : 'true');
     };
     pintar();
-    const off = A.evt.on('arranjo', () => { if (!borda.isConnected) { if (typeof off === 'function') off(); return; } pintar(); });
+    A.evt.vivo(borda, 'arranjo', () => { if (borda.isConnected) pintar(); }); // (1.0.8) sai junto com a borda
     // a setinha: clique alterna; segurar e arrastar puxa a peça ao vivo (ela segue o mouse com uma mola, meio líquida) e, ao soltar,
     // termina de abrir ou de fechar (ou volta, se não foi longe o bastante)
     seta.addEventListener('pointerdown', (e) => {

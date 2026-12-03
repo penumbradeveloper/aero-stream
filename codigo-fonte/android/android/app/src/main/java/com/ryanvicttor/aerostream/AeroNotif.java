@@ -142,7 +142,11 @@ public class AeroNotif extends Plugin {
                 if (Build.VERSION.SDK_INT >= 31) {
                     if (on) {
                         ok = false;
-                        for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) { ok = am.setCommunicationDevice(d); break; }
+                        AudioDeviceInfo atual = am.getCommunicationDevice();
+                        if (atual != null && atual.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) ok = true; // já está (conferido a cada pouco durante a chamada)
+                        else for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) { ok = am.setCommunicationDevice(d); break; }
+                        // (1.0.8) alguns aparelhos recusam o jeito novo: vai pelo antigo, que continua valendo
+                        if (!ok) { try { am.setSpeakerphoneOn(true); ok = am.isSpeakerphoneOn(); } catch (Exception e2) { /* ok */ } }
                     } else am.clearCommunicationDevice();
                 } else am.setSpeakerphoneOn(on);
             }

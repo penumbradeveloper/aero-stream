@@ -158,12 +158,19 @@
     const l = m.anexos || (m.anexo ? [m.anexo] : []);
     for (const a of l) if (a && a.sid && !TK.urlViva(a) && a.tipo !== 'arquivo') TK.urlAnexo(cid, a).then((u) => { a.url = u; pronto(m, a); }).catch(() => {});
   };
+  // (1.0.8) vídeo grande: as partes descem 4 de cada vez (antes uma esperava a outra chegar e abrir: um vídeo de 80 MB eram 10 viagens
+  // seguidas até o servidor) e cada uma abre assim que chega; a ordem do arquivo continua a mesma
+  TK.partesJuntas = async (n, pegar) => {
+    const out = new Array(n); let prox = 0;
+    const trabalhar = async () => { while (prox < n) { const i = prox++; try { out[i] = await pegar(i); } catch (e) { prox = n; throw e; } } }; // uma parte falhou: as outras param de pedir
+    await Promise.all(Array.from({ length: Math.min(4, n) }, trabalhar));
+    return out;
+  };
   const abrirUrl = async (cid, a, k) => {
     const baixar = async (rota) => { const r = await fetch(`${API.servidor}/api/conv/${cid}/anexo/${rota}`, { headers: { Authorization: 'Bearer ' + API.token } }); if (!r.ok) throw new Error('anexo'); return r.arrayBuffer(); };
     let blob;
     if (a.partes > 0) { // (0.7.14) anexo grande: uma parte por vez
-      const pedacos = [];
-      for (let i = 0; i < Math.min(a.partes, 100); i++) pedacos.push(await A.cripto.decifrarParte(a.k, a.iv, i, await baixar(a.sid + '/' + i)));
+      const pedacos = await TK.partesJuntas(Math.min(a.partes, 100), async (i) => A.cripto.decifrarParte(a.k, a.iv, i, await baixar(a.sid + '/' + i)));
       blob = new Blob(pedacos, { type: a.mime || 'application/octet-stream' });
     } else blob = await A.cripto.decifrarArquivo(await baixar(a.sid), a.k, a.iv, a.mime);
     const u = URL.createObjectURL(blob);
@@ -184,7 +191,7 @@
       if (!/^(image|video)\//.test(d.m || '')) return null;
       const baixar = async (rota) => { const r = await fetch(`${API.servidor}/api/midia/${cid}/${rota}`, { headers: { Authorization: 'Bearer ' + API.token } }); if (!r.ok) throw new Error('anexo'); return r.arrayBuffer(); };
       let blob;
-      if (d.p > 0) { const ps = []; for (let i = 0; i < Math.min(d.p, 100); i++) ps.push(await A.cripto.decifrarParte(d.k, d.iv, i, await baixar(sid + '/' + i))); blob = new Blob(ps, { type: d.m }); }
+      if (d.p > 0) blob = new Blob(await TK.partesJuntas(Math.min(d.p, 100), async (i) => A.cripto.decifrarParte(d.k, d.iv, i, await baixar(sid + '/' + i))), { type: d.m });
       else blob = await A.cripto.decifrarArquivo(await baixar(sid), d.k, d.iv, d.m);
       return { url: URL.createObjectURL(blob), mime: d.m, nome: d.n || '' };
     })().catch(() => { doLink.delete(u); return null; }));
@@ -198,19 +205,25 @@
     return { msgs: out, mais: d.mais };
   };
   // (0.6.0) sem internet: a mensagem aparece na hora como "pendente" (relógio) e vai sozinha quando a conexão volta
-  const fila = []; let tentando = false;
-  TK.pendentes = (cid) => fila.filter((x) => x.c.id === cid).map((x) => x.m);
+  const fila = []; let tentando = false, filaT = 0, filaEspera = 4000;
+  TK.pendentes = (cid) => fila.filter((x) => x.c && x.c.id === cid).map((x) => x.m);
   async function tentarFila() {
-    if (tentando || !fila.length) return; tentando = true;
+    if (tentando || !fila.length) return; tentando = true; clearTimeout(filaT); filaT = 0;
+    let foi = false;
     while (fila.length) {
       const x = fila[0];
-      try { await enviarJa(x.c, x.d); fila.shift(); A.evt.emit('talk:pendente-fim', { cid: x.c.id, id: x.m.id }); }
+      if (!x.c || !x.c.id) { fila.shift(); continue; } // (1.0.8) sem conversa não há para onde mandar
+      try { await enviarJa(x.c, x.d); fila.shift(); foi = true; A.evt.emit('talk:pendente-fim', { cid: x.c.id, id: x.m.id }); }
       catch (e) { if (e.status && e.status !== 0 && e.status < 500 && e.status !== 429) { fila.shift(); A.evt.emit('talk:pendente-fim', { cid: x.c.id, id: x.m.id }); A.ui.toast(e.message, { tipo: 'erro' }); continue; } break; }
     }
     tentando = false;
-    if (fila.length) setTimeout(tentarFila, 4000);
+    // (1.0.8) UMA tentativa marcada por vez (antes cada volta da internet começava mais uma, e uma mensagem presa virava dezenas de pedidos
+    // a cada 4 s depois de horas de uso); sem sucesso, a espera cresce até 1 minuto, e a volta da internet tenta na hora
+    if (foi) filaEspera = 4000; else if (fila.length) filaEspera = Math.min(60000, filaEspera * 2);
+    if (fila.length) filaT = setTimeout(tentarFila, filaEspera);
   }
-  addEventListener('online', tentarFila); A.evt.on('hub:eu', tentarFila);
+  const tentarJa = () => { filaEspera = 4000; tentarFila(); };
+  addEventListener('online', tentarJa); A.evt.on('hub:eu', tentarJa);
   let idPend = 0, filaAnexos = Promise.resolve();
   TK.enviar = async (c, d) => { if (TK.euDigito && c) TK.euDigito(c.id, false);
     if (d.anexos && d.anexos.length > 1 && !d.anexo) d = { ...d, anexo: d.anexos[0] };
@@ -1135,8 +1148,9 @@
         }
       };
       pintar();
-      const off1 = A.evt.on('talk:lista', () => { if (el.isConnected) pintar(); else off1(); });
-      const off2 = A.evt.on('talk:cham', () => { if (el.isConnected) pintar(); else off2(); });
+      // (1.0.8) saem junto com as abas (antes só no próximo aviso: sem chamadas, cada chat aberto deixava as abas velhas presas na memória)
+      A.evt.vivo(el, 'talk:lista', () => { if (el.isConnected) pintar(); });
+      A.evt.vivo(el, 'talk:cham', () => { if (el.isConnected) pintar(); });
       return el;
     }
     async function mexerCanais(g, dados) {
@@ -1250,6 +1264,13 @@
         // (0.9.0) a chamada de outros na faixa é conferida com o servidor a cada 20 s (o aviso de que ela acabou pode ter se perdido com o
         // app em segundo plano; antes a faixa ficava até sair e voltar para o chat)
         if (k && !minha && (!faixa.conferiu || Date.now() - faixa.conferiu > 20000)) { faixa.conferiu = Date.now(); TK.carregar().catch(() => {}); }
+        // (1.0.8) a chamada diz que ESTE aparelho está nela, mas ele não está (o "sair" se perdeu com a internet caindo): avisa o servidor de
+        // novo e mostra a chamada sem você. Era a faixa "Passar para este aparelho" de uma chamada da qual você já tinha saído
+        if (k && !minha && H.dev && Array.isArray(k.devs) && k.devs.includes(H.dev) && CH && CH.sairFantasma) {
+          CH.sairFantasma(c.id, k.id);
+          const eu = API.eu && API.eu.codigo, resto = k.quem.filter((q) => q !== eu);
+          k = k.devs.length > 1 && resto.length ? { ...k, quem: resto, devs: k.devs.filter((d) => d !== H.dev) } : null;
+        }
         if (k && !minha && !k.quem.some((q) => H.online(q))) { k = null; if (!faixa.recarregou || Date.now() - faixa.recarregou > 30000) { faixa.recarregou = Date.now(); TK.carregar().catch(() => {}); } }
         if (!minha && !k && !toque) { if (!faixa.hidden) { faixa.hidden = true; faixa.textContent = ''; assinatura = ''; faixa._avs = null; faixa._vistos = null; if (CH && CH.ajustarJanela) CH.ajustarJanela(); if (CH && CH.ajustarToque) CH.ajustarToque(); } return; }
         const pessoas = minha ? [{ ...est.eu, eu: true }, ...est.pares.map((q) => ({ ...q, ...pessoaDe(q.codigo) }))] : (k ? k.quem : [toque.de.codigo]).map((q) => ({ codigo: q, ...pessoaDe(q) }));
@@ -1301,8 +1322,10 @@
           botoes.classList.add('tocando');
         } else {
           botoes = h('div', { class: 'tk-cham-botoes' },
-            U.btn(outroAparelho ? T('Passar para este aparelho', 'Move to this device') : T('Entrar com voz', 'Join with voice'), { icone: 'telefone', tipo: 'ok', onclick: () => A.chamada.entrarNa(c, false).catch((e) => U.toast(e.message || String(e), { tipo: 'erro' })) }),
-            A.plat.camera ? U.btn(T('Entrar com vídeo', 'Join with video'), { icone: 'video', tipo: 'ok', onclick: () => A.chamada.entrarNa(c, true).catch((e) => U.toast(e.message || String(e), { tipo: 'erro' })) }) : null);
+            // (1.0.8) entra pela conversa ATUAL da lista: a "c" é a de quando o chat abriu, e a lista é refeita a cada atualização. Se a chamada
+            // começou depois, a "c" não tinha chamada e o botão não fazia nada (era o "Passar para este aparelho" que nunca funcionava)
+            U.btn(outroAparelho ? T('Passar para este aparelho', 'Move to this device') : T('Entrar com voz', 'Join with voice'), { icone: 'telefone', tipo: 'ok', onclick: () => A.chamada.entrarNa(TK.conversas.find((x) => x.id === c.id) || c, false).catch((e) => U.toast(e.message || String(e), { tipo: 'erro' })) }),
+            A.plat.camera ? U.btn(T('Entrar com vídeo', 'Join with video'), { icone: 'video', tipo: 'ok', onclick: () => A.chamada.entrarNa(TK.conversas.find((x) => x.id === c.id) || c, true).catch((e) => U.toast(e.message || String(e), { tipo: 'erro' })) }) : null);
         }
         faixa.append(h('div', { class: 'tk-cham-ceu', 'aria-hidden': 'true' }, h('i'), h('i'), h('i')), telaBox, bolhas, info, botoes); faixa.classList.toggle('com-tela', !!telaBox);
         if (A.chamada && A.chamada.ajustarJanela) A.chamada.ajustarJanela();

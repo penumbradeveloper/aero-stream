@@ -433,7 +433,7 @@
     // (0.6.0) para quem está no controle: segurar A por 1 s sai daqui (a bolha enche enquanto segura). Com o mouse é só clicar.
     const segurarA = h('button', { type: 'button', class: 'segurar-a', title: T('Segure A por 1 segundo para sair', 'Hold A for 1 second to leave'), onclick: sair },
       h('span', { class: 'segurar-a-bola' }, 'A'), h('span', { class: 'segurar-a-txt' }, T('Segure para sair', 'Hold to leave')));
-    const offSeg = A.evt.on('pad:segurar-a', (pr) => { if (!segurarA.isConnected) { if (typeof offSeg === 'function') offSeg(); return; } segurarA.style.setProperty('--p', pr); segurarA.classList.toggle('segurando', pr > 0); });
+    A.evt.vivo(segurarA, 'pad:segurar-a', (pr) => { if (!segurarA.isConnected) return; segurarA.style.setProperty('--p', pr); segurarA.classList.toggle('segurando', pr > 0); });
     const topo = h('div', { class: 'topo vidro' },
       U.btn(T('Voltar', 'Back'), { icone: 'voltar', tipo: 'sec', onclick: sair }), segurarA,
       h('div', { class: 'cab', estilo: { margin: '0' } }, h('h2', {}, T('Controles', 'Controllers')), h('span', { class: 'suave' }, T('Testar, remapear e calibrar', 'Test, remap and calibrate'))));

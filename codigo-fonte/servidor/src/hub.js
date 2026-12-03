@@ -1101,6 +1101,9 @@ export class Hub {
     });
     // (1.0.2) junto vão os avisos da equipe e a hora das configurações da conta: o app não precisa pedir os dois de novo a cada conexão
     let avisos = null; try { avisos = [...(conta.avisos || []), ...(await this.admin.globaisDe(conta))]; } catch (_) { /* o app pede sozinho */ }
+    // (1.0.8) o aparelho voltou por uma conexão nova: a velha dele (morta pela internet que caiu, mas que o servidor ainda achava aberta) é
+    // fechada já, sem anunciar saída. Antes as mensagens iam para as duas, e a velha só fechava minutos depois
+    { const meuDev = servidor.deserializeAttachment().dev; for (const w of this.ctx.getWebSockets('c:' + conta.id)) { try { if (w !== servidor && (w.deserializeAttachment() || {}).dev === meuDev) { w.serializeAttachment({ ...w.deserializeAttachment(), trocada: 1 }); w.close(4000, 'trocada'); } } catch (_) { /* ok */ } } }
     enviar(servidor, { tipo: 'eu', dev: servidor.deserializeAttachment().dev, pt: (conta.prefs && conta.prefs.t) || 0, avisos: avisos || undefined }); // o aparelho fica sabendo o próprio id (chamadas)
     await this.sincronizar(conta.id, [servidor]);
     await this.anunciar(servidor);
@@ -1236,6 +1239,7 @@ export class Hub {
 
   async saiu(ws) {
     const a = ws.deserializeAttachment();
+    if (a && a.trocada) return; // (1.0.8) a conexão velha que o próprio aparelho substituiu: ele não saiu de nada
     try { ws.close(1000, 'ok'); } catch (_) {}
     try { await this.analytics.marcar({ exceto: ws }); } catch (_) { /* ok */ }
     // (0.7.4) o aparelho já voltou por outra conexão (com o mesmo id) antes desta terminar de fechar: não saiu de nada (nem da chamada)

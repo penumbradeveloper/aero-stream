@@ -2807,6 +2807,11 @@ html .tk-lado .tk-eu.compacto.tem-eu-av .avatar { --t: var(--eu-av) !important; 
 .av-corpo { padding: 0 14px 12px 54px; }
 .av-corpo p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.45; }
 @media (max-width: 480px) { .av-corpo { padding-left: 14px; } .av-prev { display: none; } }
+/* (1.0.8) notas do desenvolvedor (Configurações): a mesma cara dos avisos, só para ler */
+.nd-lista .av-cab { cursor: default; }
+.nd-lista .av-cab:hover { background: none; }
+.nd-vazio { margin: 6px 2px; }
+.nd-rodape { margin: 0; }
 .av-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .av-chips .cor-tirar { position: static; margin-left: 2px; opacity: 1; }
 
@@ -6175,8 +6180,7 @@ html:not([data-entrada=pad]) #marcas-pad { display: none; }
 .ajuda-pad-grade { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 18px; width: 100%; text-align: left; font-size: 13.5px; font-weight: 600; }
 .ajuda-pad-grade .it { min-width: 0; } .ajuda-pad-grade .tx { overflow-wrap: anywhere; }
 @media (max-width: 480px) { .ajuda-pad-grade { grid-template-columns: minmax(0, 1fr); } }
-/* (0.9.7) rolagem lisa: durante a rolagem o conteúdo que rola não pega hover nem roda animação enfeite (volta 160 ms depois de parar) */
-html.rolando :is(.conteudo, .cx-msgs, .chat-msgs, .tk-lista, .tk-amigos, .conv-lista, .pop, .gaveta) * { pointer-events: none !important; animation-play-state: paused !important; }
+/* (0.9.7) a regra "html.rolando" saiu na 1.0.8: ligar e desligar ela a cada rolagem recalculava o estilo da área toda (era o tranco ao rolar) */
 /* (1.0.2) Tela de chamada: o fundo atrás da foto de cada pessoa com cor própria (quem está com câmera continua mostrando a câmera) */
 .cham-quadro-proprio .cham-tile:not(.com-video) .cham-quadro, .cham-previa.cham-quadro-proprio .chp-quadro { background: var(--cham-quadro); }
 /* (1.0.2) modo jogo controlando: o chat some E o lugar dele também (antes a tela do amigo continuava encolhida, com o vão do chat ao lado) */

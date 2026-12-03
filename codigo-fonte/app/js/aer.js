@@ -372,7 +372,7 @@
         h('div', { class: 'peq suave' }, T('Se uma skin deixar o app difícil de usar: Ctrl+Alt+Shift+S volta ao clássico na hora. Se o app fechar logo depois de aplicar uma skin, ela não volta na próxima abertura.', 'If a skin makes the app hard to use: Ctrl+Alt+Shift+S goes back to classic right away. If the app closes right after applying a skin, it will not come back next time.')));
     };
     pintar();
-    const off = A.evt.on('aer:mudou', () => { if (!caixa.isConnected) { off && off(); return; } pintar(); });
+    A.evt.vivo(caixa, 'aer:mudou', () => { if (caixa.isConnected) pintar(); }); // (1.0.8) sai junto com a caixa
     return caixa;
   };
 

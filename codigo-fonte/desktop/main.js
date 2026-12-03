@@ -508,10 +508,25 @@ handle('abrir-arquivo', async (a) => {
 handle('ultima-captura', () => ultimaCaptura); // o que aconteceu no último pedido de captura de tela (para explicar falhas)
 handle('reusar-fonte', () => { reusarFonte = Date.now(); return !!fonteUsada; });
 
+// (1.0.8) as consultas de telas e janelas, UMA DE CADA VEZ. A 1.0.7 passou a pedir a lista de monitores (com miniatura) ao mesmo tempo que a
+// lista de telas e janelas do seletor, e logo em seguida vinha a captura de verdade, que consulta de novo: várias capturas de tela abertas
+// juntas no Windows e no X11. Agora elas entram numa fila; uma que não responder em 20 s é deixada para trás (devolve erro) e a fila segue.
+// O seletor do sistema (portal, Wayland) não tem limite de tempo: a pessoa pode demorar para escolher.
+let filaFontes = Promise.resolve();
+function pegarFontes(opc, { semLimite = false } = {}) {
+  const vez = filaFontes.then(() => {
+    const p = desktopCapturer.getSources(opc);
+    if (semLimite) return p;
+    let t; const limite = new Promise((_, rej) => { t = setTimeout(() => rej(new Error('a lista de telas não respondeu')), 20000); });
+    return Promise.race([p, limite]).finally(() => clearTimeout(t));
+  });
+  filaFontes = vez.then(() => {}, () => {});
+  return vez;
+}
 // Telas e janelas, com miniatura, para o seletor "o que mostrar"
 handle('fontes', async () => {
   if (usaPortal) return []; // o portal do sistema escolhe (chamar getSources aqui abriria o portal uma vez a mais)
-  const fontes = await desktopCapturer.getSources({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false });
+  const fontes = await pegarFontes({ types: ['screen', 'window'], thumbnailSize: { width: 320, height: 180 }, fetchWindowIcons: false });
   const principal = String(screen.getPrimaryDisplay().id), telas = screen.getAllDisplays();
   let n = 0;
   return fontes.filter((f) => f.name && !f.thumbnail.isEmpty()).map((f) => {
@@ -526,7 +541,7 @@ handle('escolher-fonte', async (id) => {
   fonteEscolhida = id ? String(id) : null; displayEscolhido = null;
   if (!usaPortal && fonteEscolhida && fonteEscolhida.startsWith('screen')) {
     try {
-      const fontes = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
+      const fontes = await pegarFontes({ types: ['screen'], thumbnailSize: { width: 0, height: 0 } });
       const f = fontes.find((x) => x.id === fonteEscolhida);
       displayEscolhido = (f && screen.getAllDisplays().find((d) => String(d.id) === f.display_id)) || null;
     } catch (e) { /* usa a tela principal */ }
@@ -536,8 +551,9 @@ handle('escolher-fonte', async (id) => {
 // (1.0.7) os monitores, para "quais telas mostrar" (uma, duas, todas): o id da captura de cada um, o nome e onde fica na mesa
 handle('monitores', async () => {
   if (usaPortal) return []; // Wayland: o seletor do sistema escolhe
+  if (screen.getAllDisplays().length < 2) return []; // (1.0.8) um monitor só: não há o que escolher, e nada é capturado à toa
   try {
-    const fontes = await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: 240, height: 135 }, fetchWindowIcons: false });
+    const fontes = await pegarFontes({ types: ['screen'], thumbnailSize: { width: 240, height: 135 }, fetchWindowIcons: false });
     const principal = String(screen.getPrimaryDisplay().id), telas = screen.getAllDisplays();
     const l = [];
     for (const f of fontes) {
@@ -1077,6 +1093,50 @@ function guardarJanela(ja) {
   };
   if (ja) fazer(); else tGuardarJanela = setTimeout(fazer, 600);
 }
+// (1.0.8) "entrei na call para transmitir a tela e o app congelou, só fechando pelo gerenciador de tarefas": quando a interface para de
+// responder (o Chromium avisa depois de ~15 s sem conseguir tratar um clique ou tecla) e continua assim por mais alguns segundos, o app do PC
+// solta a transmissão (prioridade, GameMode, som nativo) e reabre só a interface, sozinho, em vez de a janela ficar morta. E se a interface
+// cair de vez (falta de memória, falha), ela volta sozinha também, em vez de a janela ficar em branco. Tudo só no log, sem aviso na tela.
+function soltarTransmissao() {
+  try { prioridadeTransmissao(false); } catch (e) { /* ok */ }
+  try { gameMode(false); } catch (e) { /* ok */ }
+  try { cursorHost(false); } catch (e) { /* ok */ }
+  try { esconderCursores(); } catch (e) { /* ok */ }
+  audio.parar().catch(() => {});
+  gravarSent(null); fonteUsada = null; reusarFonte = 0;
+}
+function vigiarInterface(w) {
+  const wc = w.webContents;
+  let travadaT = null, voltas = [];
+  const reabrir = (motivo) => {
+    if (saindo || w.isDestroyed()) return;
+    voltas = voltas.filter((t) => Date.now() - t < 120000);
+    if (voltas.length >= 3) { log('interface: caiu de novo (' + motivo + '), não reabro mais por agora'); return; } // não entra num ciclo
+    voltas.push(Date.now());
+    setTimeout(() => { if (!saindo && !w.isDestroyed()) { log('interface: reabrindo (' + motivo + ')'); try { wc.reload(); } catch (e) { log('interface: não reabriu', e && e.message); } } }, 600);
+  };
+  wc.on('unresponsive', () => {
+    if (travadaT || saindo) return;
+    log('interface: parou de responder');
+    travadaT = setTimeout(() => {
+      travadaT = null;
+      if (saindo || w.isDestroyed() || wc.isDevToolsOpened()) return; // (parado num ponto de depuração não é travamento)
+      log('interface: continua sem responder, soltando a transmissão e reabrindo');
+      soltarTransmissao();
+      try { wc.forcefullyCrashRenderer(); } catch (e) { reabrir('sem resposta'); } // o "render-process-gone" abaixo reabre
+    }, 6000);
+  });
+  wc.on('responsive', () => { if (travadaT) { clearTimeout(travadaT); travadaT = null; log('interface: voltou a responder'); } });
+  wc.on('render-process-gone', (_e, d) => {
+    if (travadaT) { clearTimeout(travadaT); travadaT = null; }
+    if (saindo || !d || d.reason === 'clean-exit') return;
+    log('interface: caiu', d.reason, d.exitCode);
+    soltarTransmissao();
+    // a janela separada da conversa roda no mesmo processo: caiu junto e ficaria em branco (a interface reaberta abre outra se precisar)
+    for (const b of BrowserWindow.getAllWindows()) { if (b !== w && b !== janelaCursores && !b.isDestroyed() && b.webContents.isCrashed()) { try { b.destroy(); } catch (e) { /* ok */ } } }
+    reabrir(d.reason);
+  });
+}
 function criarJanela() {
   // (0.7.0) aberto junto com o computador ("--bandeja"): começa só na bandeja, sem a janela na frente
   const peloSistema = primeiraJanela && process.argv.includes('--bandeja'), abrirInteira = peloSistema && lerCfg().inicioModo === 'janela';
@@ -1113,6 +1173,7 @@ function criarJanela() {
   });
   // fechar a janela: bandeja (continua recebendo chamadas e mensagens) ou fechar de vez, como a pessoa escolheu (ou pergunta)
   janela.on('focus', escDoJogo); janela.on('blur', escDoJogo); janela.on('hide', escDoJogo); janela.on('minimize', escDoJogo); janela.webContents.on('render-process-gone', () => { teclasDoJogo = false; imersivoPedido = false; escDoJogo(); }); // (1.0.3) a página caiu: os atalhos do KDE voltam // o Esc só fica preso com o Aero em foco
+  vigiarInterface(janela);
   janela.on('close', (e) => {
     guardarJanela(true);
     if (saindoDeVez || saindo) return;
@@ -1203,7 +1264,7 @@ app.whenReady().then(() => {
       let fontes = null;
       for (const opc of TENTATIVAS) {
         const t0 = Date.now();
-        try { fontes = await desktopCapturer.getSources(opc); } catch (e) { fontes = null; reg.tentativas.push({ tipos: opc.types.join('+'), mini: opc.thumbnailSize.width, ms: Date.now() - t0, erro: String((e && e.message) || e) }); }
+        try { fontes = await pegarFontes(opc, { semLimite: usaPortal }); } catch (e) { fontes = null; reg.tentativas.push({ tipos: opc.types.join('+'), mini: opc.thumbnailSize.width, ms: Date.now() - t0, erro: String((e && e.message) || e) }); }
         if (fontes && fontes.length) break;
         if (fontes) reg.tentativas.push({ tipos: opc.types.join('+'), mini: opc.thumbnailSize.width, ms: Date.now() - t0, erro: 'lista vazia' });
         if (usaPortal && Date.now() - t0 > 1500) break; // Wayland: a pessoa teve tempo de ver o seletor do sistema: é cancelamento de verdade, não abre outro (no X11 não há seletor: sempre tenta de novo)

@@ -223,26 +223,9 @@
   let rolandoAte = 0, pelPausa = 0, pelPausaIni = 0;
   document.addEventListener('scroll', () => { rolandoAte = performance.now() + 200; }, { capture: true, passive: true });
   document.addEventListener('wheel', () => { rolandoAte = performance.now() + 200; }, { capture: true, passive: true });
-  // (0.9.7) enquanto a página rola: as animações enfeite param e o mouse não acende hover (cada hover em cartão de vidro refazia o desfoque
-  // no meio da rolagem). A classe entra uma vez no começo e sai 160 ms depois do último passo, sem nada por quadro
-  // (1.0.2) só a rolagem feita pela pessoa (roda, toque, teclado, barra de rolagem) liga isso. A rolagem automática (o chat descendo até
-  // o fim ao abrir uma conversa, as fotos carregando, as mensagens antigas chegando) também ligava, e os cliques ficavam mortos por segundos
-  // ao trocar de DM. E mexer o mouse desliga na hora: o próximo clique sempre pega
-  { const raiz = document.documentElement; let fimRol = 0, maoAte = 0;
-    const mao = () => { maoAte = performance.now() + 700; };
-    const parar = () => { if (!fimRol) return; clearTimeout(fimRol); fimRol = 0; raiz.classList.remove('rolando'); };
-    const rolou = (e) => {
-      const alvo = e.target;
-      if (performance.now() > maoAte || alvo === document || !(alvo instanceof Element) || alvo.closest('.cham-janela, .tela-jogo, [data-lock="1"]')) return;
-      if (!fimRol) raiz.classList.add('rolando'); else clearTimeout(fimRol);
-      fimRol = setTimeout(() => { fimRol = 0; raiz.classList.remove('rolando'); }, 160);
-    };
-    for (const t of ['wheel', 'touchmove']) document.addEventListener(t, mao, { capture: true, passive: true });
-    document.addEventListener('keydown', (e) => { if (/^(Page(Up|Down)|Home|End|Arrow(Up|Down)| )$/.test(e.key)) mao(); }, { capture: true, passive: true });
-    document.addEventListener('pointerdown', () => { parar(); mao(); }, { capture: true, passive: true }); // segurando a barra de rolagem
-    document.addEventListener('pointerup', () => { maoAte = 0; }, { capture: true, passive: true });
-    document.addEventListener('pointermove', (e) => { if (fimRol && (e.movementX || e.movementY) && !e.buttons) parar(); }, { capture: true, passive: true });
-    document.addEventListener('scroll', rolou, { capture: true, passive: true }); }
+  // (0.9.7) a classe "rolando" (sem hover e com as animações paradas durante a rolagem) saiu na 1.0.8: entrar e sair dela fazia o navegador
+  // recalcular o estilo de cada elemento da área no começo e no fim de cada rolagem, e era isso que travava a rolagem (nas Configurações,
+  // 600+ elementos por vez). O Chromium já não acende hover no meio da rolagem, e o relógio das animações espera a rolagem parar (rolandoAte)
   // (0.8.3) mais leve com o mesmo desenho: os pontos da borda (e a direção de cada um) são calculados uma vez por tamanho, não a cada quadro;
   // a borda usa menos pontos ligados por curvas suaves (antes eram 110 a 200 pontos retos por quadro, mesmo nas bolhas pequenas)
   function geoPelicula(p) {
@@ -595,6 +578,17 @@
   };
   // ---------- arrastar e redimensionar (0.6.0) ----------
   // arrastar: "el" (position: fixed) segue o mouse/dedo pela "alca"; um clique sem arrastar continua sendo clique. A posição fica lembrada.
+  // (1.0.8) "a janela do app mudou de tamanho" para um elemento que pode sumir (a janelinha da chamada, a pílula...): o aviso vale enquanto
+  // o elemento existir e vai embora junto com ele. Antes cada chamada deixava um ouvinte na janela que segurava a chamada velha inteira
+  // na memória (com horas de uso o app ia ficando pesado)
+  // (a função fica guardada no próprio elemento, não num WeakMap: elemento como chave de WeakMap com um valor que aponta de volta para ele
+  // nunca era limpo pelo navegador, e as janelas das chamadas antigas continuavam na memória)
+  const redims = new Set(), REDIM = Symbol('redim'); let redimOn = false;
+  U.aoRedimensionar = (el, f) => {
+    if (typeof WeakRef !== 'function') { addEventListener('resize', f); return; }
+    (el[REDIM] || (el[REDIM] = [])).push(f); redims.add(new WeakRef(f));
+    if (!redimOn) { redimOn = true; addEventListener('resize', () => { for (const w of redims) { const g = w.deref(); if (g) { try { g(); } catch (e) { /* ok */ } } else redims.delete(w); } }); }
+  };
   const lerPos = (k) => { try { return JSON.parse(A.store.ler('aero-pos:' + k, 'null')); } catch (e) { return null; } };
   U.arrastar = (el, alca = el, { chave = '', quando = () => true, aoMover, fixar = false } = {}) => {
     let ini = null, moveu = false;
@@ -606,7 +600,7 @@
     requestAnimationFrame(aplicarSalva);
     // (0.7.2) sempre inteira dentro da janela: mudou o tamanho da janela do app ou o dela (antes podia ficar quase toda para fora, no canto)
     const dentro = () => { if (fixar || !el.isConnected || !el.style.left || el.style.left === 'auto' || !quando()) return; por(parseFloat(el.style.left) || 0, parseFloat(el.style.top) || 0); };
-    addEventListener('resize', dentro); if (window.ResizeObserver) new ResizeObserver(dentro).observe(el);
+    U.aoRedimensionar(el, dentro); if (window.ResizeObserver) new ResizeObserver(dentro).observe(el);
     alca.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || e.target.closest('button, input, textarea, select, a, .cx, .btn') || !quando()) return;
       const r = el.getBoundingClientRect(); ini = { dx: e.clientX - r.left, dy: e.clientY - r.top, px: e.clientX, py: e.clientY }; moveu = false;
@@ -1104,9 +1098,19 @@
     // (1.0.7) quem morreu avisa (o evento "cancel" da animação, que dispara quando o CSS tira a animação, o elemento sai da página ou some):
     // perguntar o playState de cada uma, 30 vezes por segundo, obrigava o navegador a recalcular o estilo e o layout da página a cada passo
     // (era o que mais gastava com as Configurações abertas e paradas). A conferência pelo playState fica só na varredura, de tempos em tempos
+    // (1.0.8) MAS o aviso "cancel" só chega no próximo quadro desenhado: com o app sem foco (o jogo na frente, transmitindo), o relógio mexia
+    // antes disso nas barrinhas de quem acabou de falar e elas viravam órfãs de novo (96 em 20 s numa call; depois de um tempo, milhares, e o
+    // app congelava). Agora, antes de cada passo, confere de verdade sempre que a página mudou (um elemento saiu, uma classe trocou, o mouse
+    // passou por cima) e, por garantia, uma vez por segundo. Página parada = nenhuma conferência
     const morta = (a) => !a._rel || a._rel.morta;
-    const tirarMortas = () => { if (lista.some(morta)) lista = lista.filter((a) => !morta(a)); };
-    const conferirMortas = () => { for (const a of lista) { if (a._rel && !a._rel.morta) { try { if (a.playState === 'idle') a._rel.morta = true; } catch (e) { a._rel.morta = true; } } } tirarMortas(); };
+    // a que morreu e mesmo assim foi mexida (órfã) é cancelada de vez: some da página
+    const tirarMortas = () => { if (!lista.some(morta)) return; lista = lista.filter((a) => { if (!morta(a)) return true; try { if (a.playState !== 'idle') a.cancel(); } catch (e) { /* ok */ } return false; }); };
+    const conferirMortas = () => { mudouPagina = false; ultConferir = performance.now(); for (const a of lista) { if (a._rel && !a._rel.morta) { try { if (a.playState === 'idle') a._rel.morta = true; } catch (e) { a._rel.morta = true; } } } tirarMortas(); };
+    let mudouPagina = true, ultConferir = 0;
+    const sujar = () => { mudouPagina = true; };
+    if (window.MutationObserver) new MutationObserver(sujar).observe(document.documentElement, { subtree: true, childList: true, attributes: true });
+    document.addEventListener('pointerover', sujar, { capture: true, passive: true }); document.addEventListener('pointerout', sujar, { capture: true, passive: true });
+    addEventListener('resize', sujar);
     // entrega ao navegador as que podem andar sozinhas e pega de volta as que precisam parar (ou todas, fora do modo rápido)
     const sincronizar = () => {
       const agora = performance.now(), nat = rapido();
@@ -1119,8 +1123,9 @@
     };
     const passo = () => {
       const agora = performance.now(), parado = document.hidden || ocioso;
+      if (!parado && agora < rolandoAte) return; // (1.0.8) rolando: as enfeite esperam a rolagem parar (mexer nelas recalcula o estilo no meio da rolagem)
       let anda = false;
-      tirarMortas();
+      if (!parado && (mudouPagina || agora - ultConferir > 1000)) conferirMortas(); else tirarMortas();
       for (const a of lista) {
         const r = a._rel;
         if (r.nativo) continue;

@@ -57,7 +57,7 @@
     b.classList.add('cham-integ');
     // aceso enquanto alguma integração estiver em uso (o celular conectado, por exemplo)
     const acender = () => b.classList.toggle('ativo', itens.some((x) => x.ativo && x.ativo()));
-    const off = A.evt.on('celmic:estado', () => { if (!b.isConnected) { if (off) off(); return; } acender(); });
+    A.evt.vivo(b, 'celmic:estado', () => { if (b.isConnected) acender(); }); // (1.0.8) sai junto com o botão (antes cada chamada deixava um)
     acender();
     return b;
   };

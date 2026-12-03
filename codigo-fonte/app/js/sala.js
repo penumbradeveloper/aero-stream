@@ -919,7 +919,7 @@
     // (0.7.9) e nunca maior que a tela dessa pessoa: 1080p num monitor 1366x768 pesa o dobro e não mostra um ponto a mais
     const altO = (ik && ik.alt) || st.height || 0, largO = (ik && ik.larg) || st.width || 0;
     const altTela = peer.telaV && altO && largO ? Math.max(360, Math.min(peer.telaV.a, Math.round((peer.telaV.l * altO) / largO))) : 99999;
-    const altK = ik ? Math.min(ik.alt || alt, peer.altBanda || 99999, peer.decodAlt || 99999, altTela) : 0;
+    const altK = ik ? Math.min(ik.alt || alt, peer.altBanda || 99999, peer.decodAlt || 99999, peer.cpuAlt || 99999, altTela) : 0;
     const largK = ik && ik.alt ? Math.round(((ik.larg || larg) * altK) / ik.alt) : 0;
     const mbps = ik ? Math.max(p.mbps || 0, 6, Math.min(80, taxaAuto(largK, altK, p.fps) * 1.5)) : p.mbps > 0 ? p.mbps : taxaAuto(larg, alt, p.fps);
     // (0.7.10) a internet nunca derruba o fps, em nenhum modo: quem desce é o tamanho (altBanda). Só o PC que não decodifica, veja decodDescer
@@ -934,7 +934,7 @@
     const tetoBanda = peer.bandaTeto > 0 ? Math.max(1.5, (peer.bandaTeto * 1.5) / 1000) : 999; // (1.0.7) 50% de folga: a internet que melhorou é aproveitada mais rápido
     const taxa = Math.min(mbps, lim.mbps, peer.telaV && peer.telaV.c ? 8 : 999, tetoBanda) * (peer.freio || 1); // (freio: a fila na internet dessa pessoa, veja frearAtraso; celular: até 8 Mb/s)
     if (ik) return { fps, mbps: taxa, alt: altK };
-    return { fps, mbps: taxa, alt: Math.min(peer.semPlaca ? Math.min(alt, 720) : alt, peer.altBanda || 99999, peer.decodAlt || 99999, altTela) };
+    return { fps, mbps: taxa, alt: Math.min(peer.semPlaca ? Math.min(alt, 720) : alt, peer.altBanda || 99999, peer.decodAlt || 99999, peer.cpuAlt || 99999, altTela) }; // (1.0.8) cpuAlt: veja decodDescer
   }
   // (0.7.9) PC que não dá conta de decodificar: desce o tamanho. Mais baixo que 540p não adianta: a imagem ficava em 360p e o tempo de decodificação
   // nem mudava (22 ms em 1080p, 43 ms em 432p). (0.7.10) o fps só cai depois de chegar em 540p: antes ele caía para 30 já em 720p
@@ -944,7 +944,21 @@
     // (0.8.4) quem assiste decodifica cada quadro em bem menos que o tempo dele (2 ms com 8 ms de folga a 120 fps): o PC dá conta, o que encheu a
     // fila foi uma rajada (da internet ou do jogo aqui). Derrubar para 30 fps por isso era a tela "a uns 20 fps". Versões antigas ainda avisam assim
     const msQ = Number(ms), folga = 1000 / Math.max(30, a.fps || 60);
-    if (msQ > 0 && msQ < folga * 0.5) { if (Date.now() - (peer.ignorouDecod || 0) < 60000) return false; peer.ignorouDecod = Date.now(); A.log.info('aviso de decodificação ignorado (o PC de quem assiste dá conta)', peer.id, h + 'p', msQ + ' ms por quadro'); return false; }
+    if (msQ > 0 && msQ < folga * 0.5 && !/^proprio/.test(impl || '')) { if (Date.now() - (peer.ignorouDecod || 0) < 60000) return false; peer.ignorouDecod = Date.now(); A.log.info('aviso de decodificação ignorado (o PC de quem assiste dá conta)', peer.id, h + 'p', msQ + ' ms por quadro'); return false; }
+    // (1.0.8) quem assiste decodifica pelo PROCESSADOR (FFmpeg, OpenH264 ou o decodificador próprio sem a placa): ali o que pesa é o tempo de cada
+    // quadro x o fps (8,6 ms a 120 fps = o processador inteiro ocupado, a tela "travada"). O fps continua o de quem transmite: desce só o TAMANHO,
+    // direto para o degrau em que o quadro cabe com folga (o tempo cai com a área da imagem), e esse teto fica até o fim da conexão (subir de novo
+    // depois de 30 s fazia a tela travar e destravar). Só para essa pessoa
+    const noProc = !!impl && impl !== 'proprio' && !/External|D3D|Vaapi|VideoToolbox|MediaCodec|placa/i.test(impl);
+    if (noProc) {
+      const cabe = msQ > folga * 0.5 ? h * Math.sqrt((folga * 0.6) / msQ) : 0;
+      const novo = ESCADA_ALT.find((x) => x < h && (!cabe || x <= cabe)) || ESCADA_ALT.find((x) => x < h);
+      if (!novo || novo >= (peer.cpuAlt || 99999)) return false;
+      peer.cpuAlt = novo; peer.decodEm = Date.now();
+      A.log.aviso('o PC de quem assiste decodifica pelo processador e não está dando conta', peer.id, h + 'p', (ms || '?') + ' ms por quadro', impl, '- só para essa pessoa: ' + novo + 'p ' + a.fps + ' fps');
+      aplicarQualidade(peer);
+      return true;
+    }
     if (h > 720) peer.decodAlt = Math.max(720, ESCADA_ALT.find((x) => x < h) || 720);
     else if (h > 540) peer.decodAlt = 540;
     else if (a.fps > 30) peer.decodFps = 30;
@@ -1450,9 +1464,17 @@
             if (ctlR && ctlR.proprio) { // o decodificador próprio: os números de verdade são os dele (o navegador só vê o quadrinho)
               const i = ctlR.medir(); e.fps = i.fps; e.w = i.w; e.h = i.h; e.decMs = i.ms; e.impl = 'decodificador próprio';
               // (0.8.4) uma vez só pode ser rajada da internet ou do PC de quem transmite: só avisa com fila de verdade em 2 medições seguidas
-              peer.atrasN = ctlR.atras > (peer.atrasAnt || 0) ? (peer.atrasN || 0) + 1 : 0;
-              if (peer.atrasN >= 2 && i.h > 360 && Date.now() - (peer.avisouDecod || 0) > 3000) { peer.atrasN = 0; peer.avisouDecod = Date.now(); A.log.aviso('meu PC não está dando conta de decodificar', i.h + 'p', i.ms + ' ms', 'decodificador próprio'); sinal(peer.id, { decod: 'lento', h: i.h, ms: i.ms, impl: 'proprio' }); }
-              peer.atrasAnt = ctlR.atras;
+              // (1.0.8) ...mas "seguidas" quase nunca acontecia: cada vez que fica para trás ele joga a fila fora e espera um quadro inteiro, então a
+              // medição seguinte vinha limpa. A tela ficava travando e quem transmite nunca sabia (e ainda subia a qualidade). Agora: ficou para
+              // trás 2 vezes em 8 s, avisa. E diz se este decodificador está no processador (aí quem transmite baixa o fps dessa pessoa)
+              const agoraA = Date.now();
+              if (peer.atrasBase == null || ctlR.atras < peer.atrasBase || agoraA - (peer.atrasDesde || 0) > 8000) { peer.atrasBase = ctlR.atras; peer.atrasDesde = agoraA; }
+              if (ctlR.atras - peer.atrasBase >= 2 && i.h > 360 && agoraA - (peer.avisouDecod || 0) > 3000) {
+                peer.atrasBase = ctlR.atras; peer.atrasDesde = agoraA; peer.avisouDecod = agoraA;
+                const implP = ctlR.placa && A.receptor.placaSim === true ? 'proprio' : 'proprio-processador';
+                A.log.aviso('meu PC não está dando conta de decodificar', i.h + 'p', i.ms + ' ms', 'decodificador próprio', implP === 'proprio' ? '(placa)' : '(processador)');
+                sinal(peer.id, { decod: 'lento', h: i.h, ms: i.ms, impl: implP });
+              }
             } else if (dA && fd > dA.f) {
               const ms = ((td - dA.t) / (fd - dA.f)) * 1000, desc = (fdr - dA.d) / Math.max(1, fd - dA.f + fdr - dA.d), fila = je > dA.je ? ((jd - dA.jd) / (je - dA.je)) * 1000 : 0;
               const impl = r.decoderImplementation || '', naPlaca = /External|D3D|Vaapi|VideoToolbox|MediaCodec/i.test(impl), quadroMs = 1000 / Math.max(10, r.framesPerSecond || 60);

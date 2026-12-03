@@ -817,6 +817,7 @@ input[type=range].ajustando::-webkit-slider-thumb { transform: scale(1.35); }
 .tk-cab-botoes { display: flex; gap: 6px; } .tk-voltar { display: none !important; }
 .tk-cab-mais { display: none !important; } /* (0.7.14) só no celular, ou com o chat estreito */
 @media (max-width: 760px) { .tk-cab-extra { display: none !important; } .tk-cab-mais { display: inline-flex !important; } }
+.tk-cab.tk-cab-apertado .tk-cab-extra { display: none !important; } .tk-cab.tk-cab-apertado .tk-cab-mais { display: inline-flex !important; } /* (1.0.8) chat estreito na janela larga */
 .tk-painel .cx { flex: 1; } .tk-carregar { text-align: center; padding: 6px; }
 .tk-vazio { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 30px; gap: 6px; }
 .tk-vazio p { max-width: 380px; }

@@ -501,6 +501,9 @@
       // a imagem ser montada, e ela não quebra a cada perdinha (no celular e no Wi-Fi é o que mais acontece)
       if (ev.track.kind === 'video') atrasoTela(par);
       if (papel === 'tela' && A.receptor) A.receptor.ligar(ev.receiver, st); // (1.0.5) com o decodificador próprio ligado, a tela nova já nasce nele
+      // (1.0.9) no PC com Linux a câmera também passa pelo worker do receptor: com a decodificação pela placa ligada (perfis.js), um H.264 que
+      // não passa por ele (a câmera de um iPhone pelo site) ficaria preto. O worker deixa o VP8 passar como está
+      else if (papel === 'cam' && A.receptor && ev.track.kind === 'video' && /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent)) A.receptor.ligar(ev.receiver, st);
       if (papel === 'voz' || papel === 'somTela') ligarSom(par, papel, st);
       pintarTudo();
     };

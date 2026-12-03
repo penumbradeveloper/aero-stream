@@ -138,7 +138,12 @@ if (modoGpu === 'forcar') app.commandLine.appendSwitch('disable-gpu-driver-bug-w
 //   - desliga TODA decodificação por hardware (o app nunca decodifica vídeo pela placa; o processador decodifica o vídeo dos amigos, que é leve);
 //   - sem teste de codificação ao abrir (a placa só trabalha quando você transmite).
 // 0.5.2: a combinação exata vem do PERFIL que o próprio app testou neste computador (perfis.js); sem teste ainda, o "padrao".
-const perfilPlaca = linux && placaCodifica ? perfis.montar(cfg.perfilPlaca || 'padrao') : null;
+// (1.0.9) DECODIFICAÇÃO pela placa ligada por padrão (sem a "cópia zero" no GL, veja perfis.js): sem ela, quem assiste a uma tela a 120 fps
+// decodificava pelo processador (FFmpeg) e um PC de processador mais lento não dava conta. Nunca em NVIDIA (borra a imagem, veja abaixo) e
+// nunca de novo nesta versão do Electron se o processo da GPU já caiu com ela ligada (volta sozinha para o processador)
+const decodRuim = (c) => !!(c.decodRuim && c.decodRuim.electron === process.versions.electron);
+const decodLigada = linux && placaCodifica && !cfg.gpuNvidia && !decodRuim(cfg);
+const perfilPlaca = linux && placaCodifica ? perfis.montar(cfg.perfilPlaca || 'padrao', { decod: decodLigada }) : null;
 if (perfilPlaca) {
   ligar.push(...perfilPlaca.ligar); desligar.push(...perfilPlaca.desligar);
   for (const [k, v] of perfilPlaca.chaves) if (k !== 'ignore-gpu-blocklist') app.commandLine.appendSwitch(k, v);
@@ -211,9 +216,18 @@ const reiniciarLimpo = () => {
 };
 // (0.7.9) 'killed' é o sistema encerrando o processo (terminal fechado, logout, desligar), não o driver falhando. E a contagem só vale depois de
 // um tempo com o app ainda de pé: quando o app inteiro está caindo, a GPU some primeiro e nada disso é culpa da placa.
+let decodJaDesligou = false;
 app.on('child-process-gone', (_e, d) => {
   if (d.type !== 'GPU' || d.reason === 'clean-exit' || d.reason === 'killed' || saindo || !ESCADA[modoGpu]) return;
   console.log('[aero] processo da GPU caiu:', d.reason, d.exitCode);
+  // (1.0.9) caiu com a decodificação pela placa ligada: a 1ª suspeita é ela. Desliga (vale da próxima abertura em diante, sem reiniciar
+  // agora no meio da chamada) e esta queda não conta para tirar a placa da CODIFICAÇÃO
+  if (perfilPlaca && perfilPlaca.decod && !decodJaDesligou) {
+    decodJaDesligou = true;
+    const c = lerCfg(); c.decodRuim = { electron: process.versions.electron, t: Date.now(), motivo: String(d.reason) }; gravarCfg(c);
+    console.log('[aero] decodificação pela placa desligada (o processo da GPU caiu com ela ligada); volta ao processador na próxima abertura');
+    return;
+  }
   setTimeout(() => {
     if (saindo) return;
     const c = lerCfg();
@@ -630,7 +644,7 @@ handle('diagnostico', async () => {
   let va = null; if (process.platform === 'linux') { try { va = { ...vaapi.resumir(await sondarVaapi()) }; } catch (e) { va = { codigo: 'erro' }; } }
   let vce = null; if (linux) { try { vce = await vce3.diagnosticar(); delete vce.placas; } catch (e) { vce = { erro: String(e.message) }; } }
   let capturaDireta = null; if (linux || process.platform === 'win32') { try { capturaDireta = await kms.estado(true); } catch (e) { capturaDireta = { erro: String(e.message) }; } }
-  return { app: atualizador.versaoRodando(), capturaDireta, appInstalado: app.getVersion(), atualizacao: atualizador.infoAtual(), driverVce3: vce, electron: process.versions.electron, chrome: process.versions.chrome, so: `${os.type()} ${os.release()} ${os.arch()}`, sessao: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || '?') : undefined, capturaPortal: usaPortal, gpuModo: modoGpu, flags: { ligar, desligar, id: idFlags }, avisoGpu: aviso || null, recursos, gpu: gpu && (gpu.gpuDevice || gpu), vaapi: va, nativo, placaCodifica: linux ? placaCodifica : undefined, perfilPlaca: perfilPlaca && perfilPlaca.id, sondaPlaca: lerCfg().sonda || null, ultimaCaptura };
+  return { app: atualizador.versaoRodando(), capturaDireta, appInstalado: app.getVersion(), atualizacao: atualizador.infoAtual(), driverVce3: vce, electron: process.versions.electron, chrome: process.versions.chrome, so: `${os.type()} ${os.release()} ${os.arch()}`, sessao: process.platform === 'linux' ? (process.env.XDG_SESSION_TYPE || '?') : undefined, capturaPortal: usaPortal, gpuModo: modoGpu, flags: { ligar, desligar, id: idFlags }, avisoGpu: aviso || null, recursos, gpu: gpu && (gpu.gpuDevice || gpu), vaapi: va, nativo, placaCodifica: linux ? placaCodifica : undefined, perfilPlaca: perfilPlaca && perfilPlaca.id, decodPlaca: linux ? { ligada: !!(perfilPlaca && perfilPlaca.decod), ruim: lerCfg().decodRuim || null } : undefined, sondaPlaca: lerCfg().sonda || null, ultimaCaptura };
 });
 handle('definir-gpu-modo', (m) => { if (MODOS_GPU.includes(m)) { const c = lerCfg(); c.gpuModo = m; c.gpuFalhas = 0; delete c.gpuSubiu; delete c.gpuFixo; if (m === 'auto') delete c.gpuManual; else c.gpuManual = true; gravarCfg(c); } });
 handle('reiniciar', () => reiniciarLimpo());

@@ -1171,6 +1171,7 @@
       const grupo = c.tipo === 'grupo';
       const extras = [
         !grupo && pess && pess.codigo ? { texto: T('Ver perfil', 'View profile'), icone: 'pessoa', agir: () => A.perfil && A.perfil.ver(pess.codigo) } : null,
+        !grupo && pess && pess.codigo ? { texto: T('Criar grupo com ', 'Create group with ') + (pess.nome || T('esta pessoa', 'this person')), icone: 'convidar', agir: () => criarGrupo(H.amigos.some((a) => a.codigo === pess.codigo && a.estado === 'aceita') ? [pess.codigo] : []) } : null, // (1.0.8) já com a pessoa da conversa marcada
         { texto: T('Procurar na conversa', 'Search the conversation'), icone: 'lupa', agir: (alvo) => buscarNa(c, alvo) },
         A.separar && A.separar.pode() ? { texto: T('Abrir em janela separada', 'Open in a separate window'), icone: 'externo', agir: () => separarConversa(c) } : null, // (1.0.2) a conversa (e a chamada) numa janela só dela
         { texto: T('Mensagens fixadas', 'Pinned messages'), icone: 'alfinete', agir: (alvo) => verFixadas(c, alvo) },
@@ -1209,6 +1210,12 @@
           c.tipo === 'grupo' ? TK.avatarGrupo(TK.raizDe(c), 44) : U.avatar(pess, 44, U.estadoDe(pess.codigo)),
           h('div', {}, c.tipo === 'grupo' ? h('b', {}, titulo) : h('b', { dados: { nomeCod: pess.codigo } }, titulo, A.aparelhos ? A.aparelhos.vivo(pess.codigo) : null), c.tipo === 'grupo' ? h('div', { class: 'peq suave' }, (c.membros || []).map((m) => m.apelido || m.nome).join(', ')) : h('div', { class: 'peq suave tk-cab-st', dados: { estadoCod: pess.codigo, st: U.estadoDe(pess.codigo), topo: '1' } }, U.textoTopo(pess.codigo, U.estadoDe(pess.codigo))))),
         h('div', { class: 'tk-cab-botoes' }, ...botoesCab(c, (...a) => alternarMembros(...a), pess)));
+      { // (1.0.8) o topo mede a própria largura: se os botões não cabem ao lado do nome (chat estreito, mesmo com a janela larga), eles vão
+        // para o "mais opções", como no celular. Conta fixa por botão (não mede os botões), então não fica trocando de um jeito para o outro.
+        const n = cab.querySelectorAll('.tk-cab-extra').length, precisa = 316 + n * 44;
+        const ajustar = () => cab.classList.toggle('tk-cab-apertado', cab.clientWidth > 0 && cab.clientWidth < precisa);
+        if (typeof ResizeObserver === 'function') { const ro = new ResizeObserver(() => { if (!cab.isConnected) { ro.disconnect(); return; } ajustar(); }); ro.observe(cab); }
+      }
       if (pess && A.idiomas && A.perfil && A.integ && A.integ.ligada('horario')) A.perfil.buscar(pess.codigo).then((p) => { const r = p && A.idiomas.relogio(p.fz), b = cab.querySelector('.tk-cab-quem b'); if (r && b) b.append(r); }).catch(() => {}); // (1.0.2) que horas são para a pessoa
       // (0.8.6) o "visto por último" da pessoa (se as duas deixam) aparece embaixo do nome quando ela está off-line
       if (pess && A.perfil && A.perfil.buscar) A.perfil.buscar(pess.codigo).then((p) => { U.lembrarVisto(pess.codigo, p && p.visto, p && p.vm); U.atualizarVivos(); }).catch(() => {});

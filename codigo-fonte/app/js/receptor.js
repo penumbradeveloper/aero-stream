@@ -136,7 +136,7 @@
   const R = (A.receptor = {
     disponivel: () => typeof RTCRtpScriptTransform === 'function' && typeof Worker === 'function',
     // (1.0.0) este aparelho decodifica H.264 na placa pelo WebCodecs? (uma vez só)
-    temPlaca: () => R._placa || (R._placa = (typeof VideoDecoder === 'function' ? VideoDecoder.isConfigSupported({ codec: 'avc1.42e01f', hardwareAcceleration: 'prefer-hardware' }).then((r) => !!(r && r.supported)).catch(() => false) : Promise.resolve(false))),
+    temPlaca: () => R._placa || (R._placa = (typeof VideoDecoder === 'function' ? VideoDecoder.isConfigSupported({ codec: 'avc1.42e01f', hardwareAcceleration: 'prefer-hardware' }).then((r) => (R.placaSim = !!(r && r.supported))).catch(() => (R.placaSim = false)) : Promise.resolve(false))),
     podeProprio: () => typeof VideoDecoder === 'function' && typeof MediaStreamTrackGenerator === 'function' && typeof VideoFrame === 'function',
     _vivos: () => vivos.size, // (para os testes)
     de: (receiver) => (receiver && controles.get(receiver)) || null,

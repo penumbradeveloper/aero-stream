@@ -6560,3 +6560,8 @@ button.cx-recolhe > small { margin-left: auto; font-weight: 600; }
   .ep-g { width: 44px; height: 28px; font-size: 11.5px; }
 }
 .ep-lista { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+/* (1.0.16) a janela das temporadas e episódios quase opaca: com o vidro, o que estava atrás aparecia no meio da lista */
+.modal.ep-janela { background: color-mix(in srgb, var(--bg-2) 96%, transparent); -webkit-backdrop-filter: blur(28px) saturate(1.2); backdrop-filter: blur(28px) saturate(1.2); }
+[data-tema=escuro] .modal.ep-janela { background: rgba(14, 22, 32, .96); }
+:is([data-visual=lite], [data-desfui="0"], [data-transmitindo="1"], [data-celular="1"]) .modal.ep-janela { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg-2); }
+:is([data-visual=lite], [data-desfui="0"], [data-transmitindo="1"], [data-celular="1"])[data-tema=escuro] .modal.ep-janela { background: rgb(14, 22, 32); }

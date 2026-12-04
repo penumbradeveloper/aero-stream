@@ -1204,7 +1204,8 @@
     // o nível da voz que chega de cada pessoa (no Android ela toca pelo elemento de áudio, fora da saída do Web Audio)
     let nivel = 0;
     for (const par of ch.pares.values()) for (const so of Object.values(par.som || {})) { const m = so && so.medidor; if (!m) continue; const d = new Uint8Array(m.fftSize); m.getByteTimeDomainData(d); let q = 0; for (const v of d) { const x = (v - 128) / 128; q += x * x; } nivel = Math.max(nivel, Math.sqrt(q / d.length)); }
-    const txt = 'viva-voz ' + (on ? 'ligado' : 'desligado') + (r.ok === false ? ' (o aparelho recusou)' : '') + ' | modo ' + (r.modo == null ? '?' : r.modo) + ' | saída ' + (r.disp == null ? (r.falante ? 'alto-falante' : '?') : DISP[r.disp] || ('tipo ' + r.disp)) + (r.fone ? ' | fone conectado' : '')
+    const usos = Array.isArray(r.usos) ? (r.usos.includes(2) ? ' | vozes como chamada' : ' | vozes como mídia') + (r.aec === false ? ' (sem cancelador de eco)' : '') : '';
+    const txt = 'viva-voz ' + (on ? 'ligado' : 'desligado') + (r.ok === false ? ' (o aparelho recusou)' : '') + usos + ' | modo ' + (r.modo == null ? '?' : r.modo) + ' | saída ' + (r.disp == null ? (r.falante ? 'alto-falante' : '?') : DISP[r.disp] || ('tipo ' + r.disp)) + (r.fone ? ' | fone conectado' : '')
       + (r.maxVoz ? ' | volume da chamada ' + r.volVoz + '/' + r.maxVoz : '') + (r.maxMidia ? ' | volume de mídia ' + r.volMidia + '/' + r.maxMidia : '')
       + ' | som do app ' + (c ? c.state : 'sem motor') + (s && s.volume != null ? ' vol ' + Math.round(s.volume * 100) + '%' : '') + (s && s.porElemento ? ' pelo elemento' : '') + (nivel > 0.002 ? ' | chegando voz' : ' | sem voz chegando');
     const chave = txt.replace(/ \| chegando voz| \| sem voz chegando/, '');
@@ -1215,12 +1216,27 @@
   function vivaAplicar(on, fim, reabrir) {
     const N = vivaPlugin(); if (!N) return;
     try {
-      Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim })).then((r) => {
+      Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim, alto: !!(reabrir && on) })).then((r) => {
         if (fim) { vivaUlt = ''; return; }
-        if (reabrir && ch && S().reabrirSaidaEls && S().reabrirSaidaEls()) A.log.info('viva-voz: saída das vozes aberta de novo (' + (on ? 'alto-falante' : 'ouvido') + ')');
+        if (reabrir && ch) trocarSaida(on, r);
         vivaLog(r, on);
       }).catch(() => {});
     } catch (e) { /* ok */ }
+  }
+  // (1.0.12) o navegador do celular decide UMA vez se as vozes saem como "mídia" (sempre no alto-falante, ignora o ouvido) ou como "chamada"
+  // (vai para onde o Android mandar, na hora). E ele reaproveita a mesma saída por 5 s depois de fechada: reabrir em 0,2 s (1.0.11) pegava
+  // a mesma saída de mídia e o botão não mudava nada. Agora: se a pessoa quer o ouvido e as vozes estão como mídia, fecha e espera a saída
+  // velha morrer (5,6 s, uma vez por chamada) para abrir uma de chamada. Daí em diante ouvido e alto-falante trocam na hora
+  function trocarSaida(on, r) {
+    const s = S(); if (!s.reabrirSaidaEls) return;
+    if (!Array.isArray(r && r.usos)) { if (s.reabrirSaidaEls()) A.log.info('viva-voz: saída das vozes aberta de novo (' + (on ? 'alto-falante' : 'ouvido') + ')'); return; } // app antigo
+    const chamada = r.usos.includes(2);
+    if (on || chamada || ch.reabriuLongo || r.aec === false) return;
+    ch.reabriuLongo = true;
+    if (s.reabrirSaidaEls(5600)) {
+      A.log.info('viva-voz: as vozes saíam como mídia; abrindo de novo como chamada (ouvido)');
+      setTimeout(() => { const N = vivaPlugin(); if (N && ch) Promise.resolve(N.vivaVoz({ on: vivaLigado(), fim: false })).then((x) => vivaLog(x, vivaLigado())).catch(() => {}); }, 7500);
+    }
   }
   CH.vivaVoz = (on) => {
     A.cfg.v.vivaVoz = !!on; A.cfg.salvar();

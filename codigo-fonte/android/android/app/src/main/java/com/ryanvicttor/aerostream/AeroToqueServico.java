@@ -134,7 +134,10 @@ public class AeroToqueServico extends Service {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, aviso(this, x), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
             else startForeground(ID, aviso(this, x));
         } catch (Exception e) {
+            // (1.0.12) o Android não deixou ficar em primeiro plano: fica só o aviso de chamada (com Atender/Recusar). Seguir rodando sem
+            // primeiro plano fazia o sistema derrubar o app segundos depois, e o aviso sumia junto
             try { NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE); if (nm != null) nm.notify(ID, aviso(this, x)); } catch (Exception e2) { /* ok */ }
+            atual = null; stopSelf(); return START_NOT_STICKY;
         }
         h.removeCallbacksAndMessages(null);
         tocarSom();

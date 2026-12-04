@@ -19,6 +19,10 @@ import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.media.AudioDeviceInfo;
 import android.media.AudioManager;
+import android.media.AudioPlaybackConfiguration;
+import android.media.audiofx.AcousticEchoCanceler;
+import android.os.PowerManager;
+import com.getcapacitor.JSArray;
 import android.media.MediaScannerConnection;
 import android.os.Environment;
 import android.provider.MediaStore;
@@ -123,6 +127,17 @@ public class AeroNotif extends Plugin {
     // (1.0.3) viva-voz na chamada: o WebView põe o som da chamada no alto-falante de ouvir (o do ouvido) e nada trocava. on=true manda
     // para o alto-falante do celular; on=false devolve ao sistema (fone com fio ou Bluetooth, se houver; senão o do ouvido).
     // Responde se há fone conectado, para o botão saber o que mostrar.
+    private static int[] volGuardado;
+    private static PowerManager.WakeLock prox;
+    static void proximidade(Context ctx, boolean ligar) {
+        try {
+            if (ligar) {
+                if (prox == null) { PowerManager pm = (PowerManager) ctx.getApplicationContext().getSystemService(Context.POWER_SERVICE); if (pm == null || !pm.isWakeLockLevelSupported(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK)) return; prox = pm.newWakeLock(PowerManager.PROXIMITY_SCREEN_OFF_WAKE_LOCK, "aero:ouvido"); prox.setReferenceCounted(false); }
+                if (!prox.isHeld()) prox.acquire(6 * 3600 * 1000L);
+            } else if (prox != null && prox.isHeld()) prox.release(PowerManager.RELEASE_FLAG_WAIT_FOR_NO_PROXIMITY);
+        } catch (Exception e) { /* sem sensor */ }
+    }
+
     @PluginMethod
     public void vivaVoz(PluginCall call) {
         final boolean on = Boolean.TRUE.equals(call.getBoolean("on", false)), fim = Boolean.TRUE.equals(call.getBoolean("fim", false));
@@ -137,7 +152,12 @@ public class AeroNotif extends Plugin {
                     || t == AudioDeviceInfo.TYPE_USB_HEADSET || (Build.VERSION.SDK_INT >= 31 && t == AudioDeviceInfo.TYPE_BLE_HEADSET)) fone = true;
             }
         } catch (Exception e) { /* ok */ }
+        final boolean alto = Boolean.TRUE.equals(call.getBoolean("alto", false));
         boolean ok = true;
+        // (1.0.12) começo da chamada: guarda os volumes para devolver no fim (o viva-voz sobe tudo ao máximo)
+        if (!fim && volGuardado == null) { try { volGuardado = new int[] { am.getStreamVolume(AudioManager.STREAM_VOICE_CALL), am.getStreamVolume(AudioManager.STREAM_MUSIC) }; } catch (Exception e) { volGuardado = null; } }
+        // (1.0.12) modo chamada (som no ouvido, sem fone): o sensor de proximidade apaga a tela ao encostar no rosto, como numa ligação comum
+        proximidade(getContext(), !fim && !on && !fone);
         try {
             if (fim) {
                 if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice(); else am.setSpeakerphoneOn(false);
@@ -159,8 +179,26 @@ public class AeroNotif extends Plugin {
                         if (!ok) { am.clearCommunicationDevice(); try { am.setSpeakerphoneOn(false); } catch (Exception e2) { /* ok */ } ok = true; }
                     }
                 } else am.setSpeakerphoneOn(on);
+                // (1.0.12) viva-voz o mais alto possível: o volume da chamada e o de mídia (o som das vozes pode sair por qualquer um dos dois)
+                if (on && alto) {
+                    try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL), 0); } catch (Exception e) { /* ok */ }
+                    try { am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0); } catch (Exception e) { /* ok */ }
+                }
             }
         } catch (Exception e) { ok = false; }
+        if (fim && volGuardado != null) { // a chamada acabou: os volumes voltam a ser os de antes
+            try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, volGuardado[0], 0); } catch (Exception e) { /* ok */ }
+            try { am.setStreamVolume(AudioManager.STREAM_MUSIC, volGuardado[1], 0); } catch (Exception e) { /* ok */ }
+            volGuardado = null;
+        }
+        // (1.0.12) por qual tipo de saída as vozes estão tocando: 1 = mídia (não obedece ouvido/alto-falante), 2 = chamada. O app usa isto para
+        // abrir de novo a saída das vozes como "chamada" quando a pessoa escolhe ouvir pelo ouvido
+        try {
+            JSArray usos = new JSArray();
+            if (Build.VERSION.SDK_INT >= 26) for (AudioPlaybackConfiguration pc : am.getActivePlaybackConfigurations()) usos.put(pc.getAudioAttributes().getUsage());
+            r.put("usos", usos);
+            r.put("aec", AcousticEchoCanceler.isAvailable());
+        } catch (Exception e) { /* ok */ }
         r.put("ok", ok); r.put("fone", fone);
         // (1.0.10) para o log da chamada: como o som do aparelho está agora (sem nada da conta, só o estado do som)
         try {

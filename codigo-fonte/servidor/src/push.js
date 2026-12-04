@@ -91,6 +91,16 @@ export class Push {
     return resposta({ ok: true, segredo: !!env.FCM_CONTA, acesso, ultimoErro: this._fcmErro || '', aparelhos });
   }
 
+  // (1.0.12) o teste da tela de chamada (aba Desenvolvedor): daqui a 10 s, uma chamada de mentira para os seus próprios aparelhos (dá tempo de
+  // bloquear o celular). Atender só abre o app; recusar só para de tocar
+  async testeChamada(conta) {
+    if (!this.hub.limitar('pushch:' + conta.id, 4, 60000)) return erro('Devagar!', 429);
+    const eu = (await this.hub.social.publico(conta.id)) || {};
+    const p = (async () => { await new Promise((ok) => setTimeout(ok, 10000)); await this.avisar(conta.id, { cid: 'teste-chamada', de: eu.nome || 'Aero', cod: eu.codigo || '', av: eu.av || 0, g: '', ch: 'a' }); })();
+    try { this.hub.ctx.waitUntil(p); } catch (_) { /* ok */ }
+    return resposta({ ok: true });
+  }
+
   // rota sem login: o aparelho (ou o service worker) pergunta as novidades com o token de push dele
   async rotaPublica(rota, b, ip) {
     if (rota === 'push/fundo') return this.fundo(b, ip);
@@ -121,8 +131,11 @@ export class Push {
     const agora = Date.now(); ap.desde = agora + 1; ap.ultima = agora; ap.lv = Object.keys(pl).filter((cid) => pl[cid] === agora).slice(0, 30); if (!ap.lv.length) delete ap.lv;
     ap.vn = lista.filter((x) => x.t === agora).map((x) => x.cid).slice(0, 30); if (!ap.vn.length) delete ap.vn; await this.st.put(k, ap);
     // (1.0.11) as chamadas tocando vêm à parte (o app antigo nem olha para elas); as que acabaram tiram o aviso de chamada
-    const chamadas = lista.filter((x) => x.ch && agora - x.t < VIDA_CHAMADA).slice(-3);
-    const pcf = (await this.st.get('pcf:' + ap.c)) || {}, cfim = Object.keys(pcf).filter((cid) => pcf[cid] >= desde - 1 && agora - pcf[cid] < VIDA_CHAMADA * 2).slice(0, 10);
+    // (1.0.12) o fim de uma chamada só vale para as que tocaram ANTES dele: ligar, desistir e ligar de novo na mesma conversa fazia o fim da
+    // primeira calar a segunda (o celular nem tocava)
+    const pcf = (await this.st.get('pcf:' + ap.c)) || {};
+    const chamadas = lista.filter((x) => x.ch && agora - x.t < VIDA_CHAMADA && !(pcf[x.cid] >= x.t)).slice(-3);
+    const cfim = Object.keys(pcf).filter((cid) => pcf[cid] >= desde - 1 && agora - pcf[cid] < VIDA_CHAMADA * 2 && !chamadas.some((x) => x.cid === cid)).slice(0, 10);
     return resposta({ novas: lista.filter((x) => !x.ch).slice(-15), lidas: lidas.slice(0, 30), chamadas, cfim });
   }
 

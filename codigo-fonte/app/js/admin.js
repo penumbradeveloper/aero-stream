@@ -494,8 +494,16 @@
         } catch (e) { saida.replaceChildren(h('span', { class: 'erro' }, e.message)); }
         b.disabled = false;
       } });
+      // (1.0.12) a tela de chamada do celular: o servidor te liga daqui a 10 s (dá tempo de bloquear o celular)
+      const saidaCh = h('div', { class: 'peq suave' });
+      const bCh = U.btn(T('Testar a tela de chamada', 'Test the call screen'), { icone: 'telefone', tipo: 'sec', peq: true, onclick: async () => {
+        bCh.disabled = true;
+        try { await API.req('admin/push-chamada'); saidaCh.textContent = T('Daqui a 10 s o celular toca: bloqueie a tela e espere.', 'Your phone rings in 10 s: lock the screen and wait.'); } catch (e) { saidaCh.textContent = e.message; }
+        setTimeout(() => { bCh.disabled = false; }, 10000);
+      } });
       return secao(T('Notificações no celular', 'Phone notifications'), h('div', { class: 'col', estilo: { gap: '8px' } },
-        h('p', { class: 'peq suave' }, T('Manda um toque silencioso para os seus aparelhos e mostra se o Google entregou.', 'Sends a silent ping to your devices and shows whether Google delivered it.')), b, saida));
+        h('p', { class: 'peq suave' }, T('Manda um toque silencioso para os seus aparelhos e mostra se o Google entregou.', 'Sends a silent ping to your devices and shows whether Google delivered it.')), b, saida,
+        h('div', { class: 'linha', estilo: { gap: '6px', 'flex-wrap': 'wrap' } }, bCh), saidaCh));
     }
     // (0.8.0) duas pilhas fixas: as ferramentas de um lado e as listas do outro. Uma lista comprida só cresce para baixo, sem abrir buraco
     // embaixo das outras caixas (a grade em linhas esticava a linha inteira)

@@ -82,6 +82,7 @@ public class AeroChamada extends Service {
     public void onDestroy() {
         try { if (trava != null && trava.isHeld()) trava.release(); } catch (Exception e) { /* ok */ }
         try { if (wifi != null && wifi.isHeld()) wifi.release(); } catch (Exception e) { /* ok */ }
+        AeroNotif.proximidade(this, false); // (1.0.12) a chamada acabou: o sensor de proximidade para de apagar a tela
         super.onDestroy();
     }
 

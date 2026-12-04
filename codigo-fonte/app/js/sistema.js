@@ -102,7 +102,7 @@
   // com o app instalado novo. APK_MIN é o app que esta interface precisa: sobe só quando o código do Android muda. Com o app novo, ele mesmo
   // baixa o APK oficial e abre o instalador; nos antigos (sem o atualizador), "Instalar" já começa o download do APK mais novo. Os dois
   // instalam POR CIMA (mesma assinatura): conversas, conta e configurações continuam
-  const APK_MIN = 690;
+  const APK_MIN = 700;
   const APK_URL = 'https://github.com/penumbradeveloper/aero-stream/releases/latest/download/AeroStream-Android.apk';
   const plug = () => (window.Capacitor && window.Capacitor.Plugins) || {};
   async function apkInfo() {

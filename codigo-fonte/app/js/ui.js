@@ -381,7 +381,7 @@
   // ---------- arquivos e imagens (0.6.0) ----------
   // (1.0.0) imagem de qualquer site fora da lista de confiança passa pelo proxy do servidor (como o Discord faz): quem mandou o link
   // nunca descobre o IP de quem abriu. Os do Aero, blob:, data: e os CDNs grandes já liberados continuam direto.
-  const CONFIA = /(^|\.)(aerostream\.workers\.dev|klipy\.com|klipy\.co|discordapp\.com|discordapp\.net|dzcdn\.net|scdn\.co|spotifycdn\.com|ytimg\.com|ggpht\.com|googleusercontent\.com|media-amazon\.com|anilist\.co|ltrbxd\.com|steamstatic\.com|akamaihd\.net|wikimedia\.org|kitsu\.app|openlibrary\.org|books\.google\.com|twimg\.com|mzstatic\.com|mangadex\.org)$/i;
+  const CONFIA = /(^|\.)(aerostream\.workers\.dev|klipy\.com|klipy\.co|discordapp\.com|discordapp\.net|dzcdn\.net|scdn\.co|spotifycdn\.com|ytimg\.com|ggpht\.com|googleusercontent\.com|media-amazon\.com|anilist\.co|ltrbxd\.com|steamstatic\.com|akamaihd\.net|wikimedia\.org|kitsu\.app|openlibrary\.org|books\.google\.com|twimg\.com|mzstatic\.com|mangadex\.org|tvmaze\.com)$/i;
   U.imgSegura = (url) => {
     const s = String(url || '');
     if (!s || /^(blob:|data:)/.test(s)) return s;

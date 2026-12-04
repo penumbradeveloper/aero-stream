@@ -6479,3 +6479,84 @@ button.cx-recolhe > small { margin-left: auto; font-weight: 600; }
 .cham-chamar-st { flex: none; font-size: 12px; opacity: .8; }
 .cham-chamar-lista .np-opcao.chamando .cham-chamar-st { color: var(--ok, #3ccf7a); opacity: 1; }
 .cham-cab .btn.cham-chamar[hidden] { display: none; }
+/* ---------- (1.0.13) temporadas e episódios das séries e animes do Mural ---------- */
+.ep-janela { padding: 20px; }
+.ep { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ep-corpo { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ep-carregando, .ep-vazio { padding: 28px 8px; text-align: center; }
+.ep-ell { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ep-cab { display: flex; gap: 16px; align-items: flex-start; min-width: 0; padding-right: 36px; }
+.ep-cab-img { width: 120px; flex: none; aspect-ratio: 2 / 3; border-radius: 12px; overflow: hidden; background: rgba(0,0,0,.18); box-shadow: 0 6px 18px rgba(0,0,0,.25); }
+.ep-cab-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ep-cab-tx { display: flex; flex-direction: column; gap: 8px; min-width: 0; align-items: flex-start; }
+.ep-cab-t { font-size: 20px; line-height: 1.2; }
+.ep-cab-acoes { flex-wrap: wrap; gap: 8px; }
+.ep-notas { display: flex; flex-wrap: wrap; gap: 6px; }
+.ep-geral { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 10px; font-size: 13px; font-weight: 700; background: rgba(0,0,0,.16); }
+.ep-geral b { font-size: 11px; font-weight: 800; letter-spacing: .02em; opacity: .85; }
+.ep-geral b { padding: 1px 5px; border-radius: 5px; opacity: 1; }
+.ep-f-imdb b { background: #f5c518; color: #000; } .ep-f-rt b { background: #e8401c; color: #fff; } .ep-f-tv b { background: #2f8f84; color: #fff; }
+.ep-barra { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
+.ep-barra-g { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+/* os cartões das temporadas */
+.ep-temps { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 8px; }
+.ep-temp { display: flex; align-items: stretch; gap: 4px; min-width: 0; border-radius: 14px; background: rgba(0,0,0,.12); box-shadow: inset 0 0 0 1px rgba(255,255,255,.06); transition: box-shadow .2s, background .2s; }
+.ep-temp.sel { background: color-mix(in srgb, var(--cor, #2d9ee0) 22%, rgba(0,0,0,.12)); box-shadow: inset 0 0 0 2px var(--cor, #2d9ee0); }
+.ep-temp-b { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; padding: 8px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 14px; }
+.ep-pos { font-weight: 800; font-size: 13px; opacity: .8; flex: none; }
+.ep-temp-img { width: 42px; height: 60px; flex: none; border-radius: 8px; overflow: hidden; display: grid; place-items: center; background: rgba(0,0,0,.2); font-size: 13px; }
+.ep-temp-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ep-temp-tx { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ep-temp-notas { display: flex; align-items: center; gap: 6px; min-height: 18px; }
+.ep-mover { display: flex; flex-direction: column; justify-content: center; gap: 4px; padding: 4px 6px 4px 0; }
+.ep-mover .btn:last-child svg { transform: rotate(180deg); }
+/* o cabeçalho da temporada escolhida e os episódios */
+.ep-temp-cab { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 14px; border-radius: 14px; background: rgba(0,0,0,.14); }
+.ep-temp-titulo { font-size: 16px; }
+.ep-meu { display: flex; align-items: center; gap: 6px; min-width: 0; color: var(--texto); }
+.ep-meu small { font-style: italic; opacity: .85; }
+.ep-eps { display: flex; flex-direction: column; gap: 6px; }
+.ep-ep { border-radius: 12px; background: rgba(0,0,0,.1); transition: background .2s; }
+.ep-ep.aberto { background: rgba(0,0,0,.16); }
+.ep-ep-b { width: 100%; display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 6px 10px 6px 6px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; border-radius: 12px; }
+.ep-ep-b:hover { background: color-mix(in srgb, var(--cor, #2d9ee0) 12%, transparent); }
+.ep-ep-img { width: 120px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; display: grid; place-items: center; background: rgba(0,0,0,.2); font-size: 13px; }
+.ep-ep-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ep-ep-tx { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ep-ep-nota { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 10.5px; }
+.ep-ep-mais { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 2px 12px 12px; }
+.ep-ep-mais[hidden] { display: none; }
+.ep-resumo { margin: 0; font-size: 13.5px; line-height: 1.5; opacity: .9; }
+/* a cor da nota (o número vai sempre escrito) */
+.ep-selo { display: inline-block; min-width: 38px; padding: 3px 7px; border-radius: 8px; font-size: 13px; font-weight: 800; text-align: center; font-variant-numeric: tabular-nums; }
+.ep-selo.peq { min-width: 30px; padding: 1px 5px; font-size: 11.5px; }
+.ep-janela .n9 { background: #1d8f4e; color: #fff; } .ep-janela .n8 { background: #4caf50; color: #fff; } .ep-janela .n7 { background: #b8cc3a; color: #1b2600; }
+.ep-janela .n6 { background: #f2c230; color: #2a2000; } .ep-janela .n5 { background: #f08a2c; color: #2a1200; } .ep-janela .n4 { background: #d9483b; color: #fff; }
+.ep-janela .sem { background: rgba(127,127,127,.22); color: inherit; }
+.ep-janela small:is(.n9,.n8,.n7,.n6,.n5,.n4,.sem) { padding: 1px 5px; border-radius: 6px; font-weight: 700; }
+/* a grade (temporadas nas colunas, episódios nas linhas) */
+.ep-grade-caixa { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ep-grade-topo { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.ep-legenda { display: flex; gap: 3px; flex-wrap: wrap; }
+.ep-legenda .ep-g { width: auto; min-width: 34px; height: 22px; padding: 0 6px; font-size: 11px; cursor: default; display: inline-grid; place-items: center; }
+.ep-grade { overflow: auto; max-height: 62vh; padding: 4px; border-radius: 12px; background: rgba(0,0,0,.1); }
+.ep-grade table { border-collapse: separate; border-spacing: 3px; margin: 0 auto; }
+.ep-grade th { font-size: 12px; font-weight: 700; opacity: .85; padding: 2px 4px; white-space: nowrap; }
+.ep-grade td { padding: 0; }
+.ep-g { position: relative; width: 52px; height: 30px; border: 0; border-radius: 7px; font: inherit; font-size: 12.5px; font-weight: 800; font-variant-numeric: tabular-nums; cursor: pointer; transition: transform .15s, filter .15s; }
+.ep-g:hover, .ep-g:focus-visible { transform: scale(1.08); filter: brightness(1.1); }
+.ep-g-cm { position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .8; }
+.ep-g-vazio { opacity: 0; }
+.ep-g-temp { display: flex; flex-direction: column; align-items: center; gap: 2px; border: 0; background: none; color: inherit; font: inherit; font-weight: 800; cursor: pointer; padding: 2px; }
+.ep-avaliar { gap: 10px; } .ep-conta { align-self: flex-end; }
+@media (max-width: 560px) {
+  .ep-janela { padding: 14px; }
+  .ep-cab { padding-right: 32px; gap: 12px; }
+  .ep-cab-img { width: 84px; }
+  .ep-cab-t { font-size: 17px; }
+  .ep-temps { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .ep-ep-b { grid-template-columns: 84px minmax(0, 1fr) auto; gap: 8px; }
+  .ep-ep-img { width: 84px; }
+  .ep-g { width: 44px; height: 28px; font-size: 11.5px; }
+}
+.ep-lista { display: flex; flex-direction: column; gap: 14px; min-width: 0; }

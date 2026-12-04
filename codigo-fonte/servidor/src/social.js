@@ -97,6 +97,8 @@ export class Social {
     if (rota === 'perfil-extra' && M === 'POST') return this.perfilExtra(conta, b);
     if (rota === 'mural' && M === 'POST') return this.salvarMural(conta, b);
     if (seg[0] === 'mural' && seg[1] && M === 'GET') return this.verMural(conta, seg[1]);
+    if (rota === 'avaliacoes' && M === 'POST') return this.avaliar(conta, b);
+    if (seg[0] === 'avaliacoes' && seg[1] && seg[2] && M === 'GET') return this.verAvaliacoes(conta, seg[1], seg[2]);
     if (rota === 'perfis-salvos' && M === 'POST') return this.perfisSalvos(conta, b);
     if (rota === 'banner' && M === 'POST') return this.salvarBanner(conta, b);
     if (rota === 'bloquear' && M === 'POST') return this.bloquear(conta, b);
@@ -365,6 +367,34 @@ export class Social {
     for (const c of MURAL_CATS) { const v = d.get('mr:' + oid + ':' + c); if (v) m[c] = v; }
     const ord = d.get('mr:' + oid + ':o'); if (Array.isArray(ord)) m.ord = ord;
     return resposta({ m, mv: (o.extra || {}).mv || 0 });
+  }
+  // (1.0.13) notas de temporadas e episódios das séries e animes do Mural: estrelas (0 a 10, meias estrelas) e um comentário curto para
+  // cada temporada ("s:2") e cada episódio ("e:2:15"), e a ordem das temporadas favoritas. Uma chave por série (o número dela no TVmaze)
+  async avaliar(conta, b) {
+    if (!this.hub.limitar('aval:' + conta.id, 60, 60000)) return erro('Calma: muitas notas de uma vez.');
+    const sh = Math.round(+(b && b.sh)); if (!(sh > 0 && sh < 1e9)) return erro('Série inválida.');
+    const k = 'av:' + conta.id + ':' + sh, v = (await this.hub.get(k)) || { s: {}, e: {} };
+    v.s = v.s || {}; v.e = v.e || {};
+    if (Array.isArray(b.ord)) {
+      const ord = b.ord.map((x) => Math.round(+x)).filter((x, i, l) => x > 0 && x < 1000 && l.indexOf(x) === i).slice(0, 200);
+      if (ord.length) v.ord = ord; else delete v.ord;
+    } else {
+      const m = /^(s):(\d{1,3})$|^(e):(\d{1,3}):(\d{1,4})$/.exec(String(b.alvo || '')); if (!m) return erro('Escolha a temporada ou o episódio.');
+      const n = Math.round(+b.n), cm = txt(String(b.cm || '').replace(/[\u0000-\u0009\u000b-\u001f]/g, ''), 280);
+      const onde = m[1] ? v.s : v.e, chave = m[1] ? m[2] : m[4] + ':' + m[5];
+      if ((n >= 1 && n <= 10) || cm) onde[chave] = { ...(n >= 1 && n <= 10 ? { n } : {}), ...(cm ? { cm } : {}) }; else delete onde[chave];
+    }
+    if (b.t) v.t = txt(String(b.t), 100);
+    if (JSON.stringify(v).length > 120000) return erro('Notas demais nessa série: tire alguns comentários.');
+    if (!Object.keys(v.s).length && !Object.keys(v.e).length && !v.ord) await this.hub.ctx.storage.delete(k); else await this.hub.put({ [k]: v });
+    return resposta({ ok: true, av: v });
+  }
+  async verAvaliacoes(conta, codigo, sh) {
+    const oid = await this.hub.get('f:' + String(codigo).toUpperCase().slice(0, 20));
+    const o = oid && (await this.hub.get('c:' + oid));
+    if (!o || (o.bloqueados || {})[conta.id]) return erro('Perfil não encontrado.', 404);
+    const n = Math.round(+sh); if (!(n > 0 && n < 1e9)) return erro('Série inválida.');
+    return resposta({ av: (await this.hub.get('av:' + oid + ':' + n)) || { s: {}, e: {} } });
   }
   // perfis salvos (Supporter): até 5 cópias do perfil (estilo, arranjo, foto, banner e Mural), para trocar num clique
   async perfisSalvos(conta, b) {

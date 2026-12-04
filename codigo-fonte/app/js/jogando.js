@@ -343,7 +343,8 @@
         if (eu !== nb) return;
         const vistos = new Map(), l = [];
         for (const g of [...locais, ...consoles]) { const k = g.chave || normN(g.n); if (!vistos.has(k)) { vistos.set(k, g); l.push(g); } }
-        for (const g of remotos || []) { const k = normN(g.n), ja = vistos.get(k); if (ja) { if (!ja.ic) ja.ic = g.ic; if (!ja.c) ja.c = g.c; continue; } vistos.set(k, g); l.push(g); }
+        // (1.0.13) versões diferentes com o mesmo nome (o de PS2 e o remake de PS4) aparecem separadas; só junta com o que já veio do app
+        for (const g of remotos || []) { const k = normN(g.n), ja = vistos.get(k); if (ja && !ja.remoto) { if (!ja.ic) ja.ic = g.ic; if (!ja.c) ja.c = g.c; continue; } const k2 = ja ? k + '|' + g.sub : k; if (vistos.has(k2)) continue; g.remoto = true; vistos.set(k2, g); l.push(g); }
         const fim = remotos === null ? [msgRes(T('Procurando em mais lugares...', 'Searching more places...'))] : !l.length ? [msgRes(T('Nada encontrado. Escreva o nome do jogo e envie a sua própria foto abaixo.', 'Nothing found. Type the game name and upload your own picture below.'))] : [];
         res.replaceChildren(...l.slice(0, 14).map(itemRes), ...fim);
       };

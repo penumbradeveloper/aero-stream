@@ -85,7 +85,8 @@
   const somDe = (x) => { const dz = /deezer\.com\/track\/(\d+)/.exec(x.u || ''); return { nome: x.t, artista: x.a || '', capa: x.c || '', ...(dz ? { fonte: 'deezer', id: dz[1] } : {}), ...(x.yt && x.yt.length ? { yt: x.yt, inicio: x.ini | 0, duracao: x.dur | 0 } : {}) }; };
   const tocadorDe = (x, o) => (A.perfil && A.perfil.tocador ? A.perfil.tocador(somDe(x), o || {}) : null);
   // a janelinha de um item: capa grande, nota e o comentário da pessoa
-  MU.detalhe = (x, c, dono) => {
+  MU.detalhe = (x, c, dono, codigo) => {
+    if ((c === 's' || c === 'a') && A.episodios) { A.episodios.abrir(x, c, { codigo, dono }); return; } // (1.0.13) séries e animes: as temporadas e os episódios
     const corpo = h('div', { class: 'mr-detalhe' }, imagem(x, c),
       h('div', { class: 'mr-detalhe-tx' }, h('b', { class: 'mr-detalhe-t' }, x.t), x.a ? h('div', { class: 'suave peq' }, x.a) : null,
         x.n ? h('div', { class: 'mr-detalhe-nota' }, estrelas(x.n, 'grande'), h('span', { class: 'suave peq' }, (x.n / 2).toLocaleString() + ' / 5')) : h('div', { class: 'suave peq' }, T('Sem nota', 'No rating')),
@@ -109,7 +110,7 @@
     camada.style.setProperty('--mr-img', `url("${String(f.img).replace(/["\\]/g, '')}")`);
     camada.style.setProperty('--mr-blur', (f.blur | 0) + 'px'); camada.style.setProperty('--mr-luz', String(Math.max(0, Math.min(100, f.luz == null ? 35 : f.luz)) / 100));
   };
-  MU.painel = (m, { lado = 'direita', dono = '', aba, arrastar, previa, fundo } = {}) => {
+  MU.painel = (m, { lado = 'direita', dono = '', codigo = '', aba, arrastar, previa, fundo } = {}) => {
     const corpo = h('div', { class: 'mr-corpo' }, h('div', { class: 'suave peq mr-carregando' }, T('Carregando o mural...', 'Loading the wall...')));
     const abas = h('div', { class: 'mr-abas', role: 'tablist' });
     const el = h('section', { class: 'mural mural-' + lado + (previa ? ' mural-previa' : '') + (arrastar ? ' mural-arrasta' : ''), 'aria-label': 'Mural' }, h('div', { class: 'mr-cab' }, A.orbe('apps', 26), h('b', {}, T('Mural', 'Wall'))), abas, corpo);
@@ -128,7 +129,7 @@
           // (0.8.7) músicas: um play no cantinho da capa toca o trecho (sem abrir nada)
           const toc = atual === 'm' && !arrastar ? tocadorDe(x) : null;
           const b = h('div', { role: 'button', tabindex: '0', class: 'mr-it', title: x.t + (x.a ? ' · ' + x.a : '') }, imagem(x, atual), x.n ? estrelas(x.n, 'mini') : null, toc ? h('div', { class: 'mr-toc' }, toc) : null);
-          const abrir = (e) => { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return; if (e.type === 'keydown') e.preventDefault(); if (!arrastar) MU.detalhe(x, atual, dono); };
+          const abrir = (e) => { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return; if (e.type === 'keydown') e.preventDefault(); if (!arrastar) MU.detalhe(x, atual, dono, codigo); };
           b.addEventListener('click', abrir); b.addEventListener('keydown', abrir); solta(b, x); return b;
         };
         // (0.8.7) como no Discord: 4 por linha, 2 linhas e "Mostrar mais" para o resto
@@ -143,7 +144,7 @@
             h('div', { class: 'mr-fav-tx' }, h('small', { class: 'mr-fav-rot' }, T(...k.fav)), h('b', {}, v.fav.t), v.fav.a ? h('span', { class: 'suave peq' }, v.fav.a) : null,
               v.fav.n ? estrelas(v.fav.n) : null, v.fav.cm ? h('i', { class: 'mr-fav-cm' }, v.fav.cm) : null,
               atual === 'm' && !arrastar ? h('div', { class: 'mr-toc-fav' }, tocadorDe(v.fav, { onda: true, busca: true, volLado: true })) : null));
-          const abrir = (e) => { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return; if (e.type === 'keydown') e.preventDefault(); if (!arrastar) MU.detalhe(v.fav, atual, dono); };
+          const abrir = (e) => { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return; if (e.type === 'keydown') e.preventDefault(); if (!arrastar) MU.detalhe(v.fav, atual, dono, codigo); };
           b.addEventListener('click', abrir); b.addEventListener('keydown', abrir); solta(b, v.fav); return b;
         })() : null;
         const secs = { fav, agora: k.agora && (v.agora || []).length ? grade(k.agora, v.agora) : null, gosto: grade(k.gosto, v.gosto), quero: k.quero ? grade(k.quero, v.quero) : null };
@@ -161,7 +162,7 @@
   MU.juntar = (cartao, p) => {
     if (!p || !LADOS.includes(p.ml) || !p.codigo) return cartao;
     const lado = p.ml, deitado = lado === 'cima' || lado === 'baixo', antes = lado === 'esquerda' || lado === 'cima';
-    const painel = MU.painel(MU.dados(p.codigo, p.mv), { lado, dono: p.apelido || p.nome, fundo: A.perfil && A.perfil.fundoMural ? A.perfil.fundoMural(p) : null });
+    const painel = MU.painel(MU.dados(p.codigo, p.mv), { lado, dono: p.apelido || p.nome, codigo: p.codigo, fundo: A.perfil && A.perfil.fundoMural ? A.perfil.fundoMural(p) : null });
     const gaveta = h('div', { class: 'mr-gaveta' }, painel);
     // a setinha aponta para onde o mural vai (aberto: para o cartão, fechando; fechado: para fora, abrindo)
     const seta = h('button', { type: 'button', class: 'mr-seta', 'aria-label': T('Recolher ou abrir o mural', 'Collapse or expand the wall') }, A.icone('chevron', 16));

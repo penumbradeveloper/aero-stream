@@ -408,14 +408,14 @@
   };
   // (0.8.7) um item do Mural solto no cartão (só a capa, sem rótulo): clicar mostra a nota e o comentário. Vem do Mural (do servidor ou
   // o que está sendo editado agora); o cartão guarda só a categoria e o nome
-  function itemMural(ref, mural, dono) {
+  function itemMural(ref, mural, dono, codigo) {
     const el = h('div', { class: 'pf-item' + (quadrado(ref.k) ? ' q' : ''), title: ref.t, tabindex: '0', role: 'button' }, h('span', { class: 'pf-item-ic' }, A.icone(icCat(ref.k), 20)));
     Promise.resolve(mural).then((m) => {
       const v = (m || {})[ref.k] || {}, x = [v.fav, ...(v.gosto || []), ...(v.quero || [])].find((y) => y && y.t === ref.t);
       if (!x) { el.classList.add('sumiu'); return; }
       if (x.c || ref.k === 'j') el.append(A.mural && A.mural.imgCapa ? A.mural.imgCapa(x, ref.k) : h('img', { src: P.capa(x.c), alt: '', loading: 'lazy', draggable: 'false', referrerpolicy: 'no-referrer', onerror: (e) => e.target.remove() })); // (1.0.2) capa trocada no site: procura a de agora
       el.title = x.t + (x.a ? ' · ' + x.a : '');
-      const abrir = (e) => { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return; if (el.closest('.editando')) return; e.preventDefault(); e.stopPropagation(); A.mural.detalhe(x, ref.k, dono); };
+      const abrir = (e) => { if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return; if (el.closest('.editando')) return; e.preventDefault(); e.stopPropagation(); A.mural.detalhe(x, ref.k, dono, codigo); };
       el.addEventListener('click', abrir); el.addEventListener('keydown', abrir);
     }).catch(() => {});
     return el;
@@ -507,7 +507,7 @@
       nome: h('div', { class: 'perfil-nome', dados: { parte: 'nome' } }, nomeEl, p.apelido ? h('small', { class: 'suave' }, ' (' + p.nome + ')') : null, ' ', p.tag ? h('span', { class: 'tag' }, '#' + p.tag) : null, ' ', A.ui.insignias && pf.si !== false ? A.ui.insignias(p.ins, p.sl, pf.so) : null),
       bio: !bioEl ? null : cp.has('bio') ? bolha('bio', A.icone('chat', 18), bioEl, T('Biografia', 'Bio')) : ((bioEl.dataset.parte = 'bio'), bioEl),
       musica: !mus ? vazio('musica') : cp.has('musica') ? bolha('musica', A.icone('spotify', 22), mus, T('Música do perfil', 'Profile song')) : ((mus.dataset.parte = 'musica'), mus),
-      ...Object.fromEntries(MI.filter((k) => pf.mi[k]).map((k) => [k, itemMural(pf.mi[k], p.muralLocal || (p.codigo && A.mural ? A.mural.dados(p.codigo, p.mv) : null), p.apelido || p.nome)])),
+      ...Object.fromEntries(MI.filter((k) => pf.mi[k]).map((k) => [k, itemMural(pf.mi[k], p.muralLocal || (p.codigo && A.mural ? A.mural.dados(p.codigo, p.mv) : null), p.apelido || p.nome, p.codigo)])),
       lb: p.lb ? letterboxd(p.lb, (pf.ws || {}).lb) : null,
       gl: !gl ? null : cp.has('gl') ? bolha('gl', A.icone('link', 20), gl, 'guns.lol/' + p.gl) : ((gl.dataset.parte = 'gl'), gl),
       discord: !discord ? vazio('discord') : cp.has('discord') ? bolha('discord', A.icone('discord', 20), discord, 'Discord: @' + p.discord) : ((discord.dataset.parte = 'discord'), discord.classList.add('perfil-discord'), discord),
@@ -1265,7 +1265,7 @@
       muralPrev.hidden = !ver;
       if (!ver) { muralPrev.replaceChildren(); ajustarLado(); return; }
       muralPrev.replaceChildren(h('div', { class: 'pf-mural-previa-rot' }, A.icone('apps', 14), abaAtual === 'arranjo' ? T('Arraste um item do Mural para dentro do cartão', 'Drag a Wall item into the card') : T('Prévia do Mural', 'Wall preview')),
-        A.mural.painel(st.mural, { lado: st.ml || 'baixo', dono: eu.apelido || eu.nome, aba: A.mural.abaVista, arrastar: abaAtual === 'arranjo' ? soltarItem : null, previa: true, fundo: P.fundoMural(comoFica()) }));
+        A.mural.painel(st.mural, { lado: st.ml || 'baixo', dono: eu.apelido || eu.nome, codigo: API.eu && API.eu.codigo, aba: A.mural.abaVista, arrastar: abaAtual === 'arranjo' ? soltarItem : null, previa: true, fundo: P.fundoMural(comoFica()) }));
       ajustarLado();
     };
     let rafLado = 0;

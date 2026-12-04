@@ -166,6 +166,7 @@ export default {
           if (!/^[a-z0-9_]{2,15}$/.test(u)) return json({ erro: 'Usuário do Letterboxd inválido.' }, 400);
           try { return json(await midia.letterboxd(u)); } catch (e) { return json({ erro: e.status === 404 ? e.message : 'O Letterboxd não respondeu.' }, e.status === 404 ? 404 : 502); }
         }
+        if (url.pathname === '/api/episodios') { try { return json(await midia.episodios(url.searchParams.get('u') || '', url.searchParams.get('t') || '', env.OMDB_KEY || '')); } catch (e) { return json({ erro: 'fora' }, 502); } } // (1.0.13) temporadas e episódios do Mural
         if (url.pathname === '/api/busca') return json({ itens: await midia.buscar(url.searchParams.get('tipo') || '', url.searchParams.get('q') || '') });
         if (url.pathname === '/api/link') { try { return json({ item: await midia.link(url.searchParams.get('url') || '') }); } catch (e) { return json({ erro: 'Não reconheci esse link. Use um link do Spotify, do Deezer ou do YouTube Music.' }, 400); } }
         if (url.pathname === '/api/musica/spotify') {

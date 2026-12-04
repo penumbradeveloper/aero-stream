@@ -29,7 +29,7 @@ const ent = (s) => String(s || '').replace(/&amp;/g, '&').replace(/&#0?39;|&apos
 const corta = (s, n) => ent(s).slice(0, n);
 
 // ---------- capas: só destes sites ----------
-export const HOSTS_CAPA = /^https:\/\/(m\.media-amazon\.com|s4\.anilist\.co|(cdn|e-cdns)-images\.dzcdn\.net|i\.scdn\.co|image-cdn-(ak|fa)\.spotifycdn\.com|i\.ytimg\.com|lh3\.googleusercontent\.com|yt3\.ggpht\.com|a\.ltrbxd\.com|shared\.(akamai|fastly)\.steamstatic\.com|steamcdn-a\.akamaihd\.net|(upload|thumb)\.wikimedia\.org|thumbnails\.libretro\.com|media\.kitsu\.app|covers\.openlibrary\.org|books\.google\.com|pbs\.twimg\.com|cdn\.discordapp\.com|media\.discordapp\.net|images\.igdb\.com|i\.imgur\.com|cdn\.(akamai|cloudflare)\.steamstatic\.com|(tr|t\d)\.rbxcdn\.com|static-cdn\.jtvnw\.net|is\d-ssl\.mzstatic\.com|uploads\.mangadex\.org)\//; // (1.0.0) e as imagens da atividade de jogo
+export const HOSTS_CAPA = /^https:\/\/(m\.media-amazon\.com|s4\.anilist\.co|(cdn|e-cdns)-images\.dzcdn\.net|i\.scdn\.co|image-cdn-(ak|fa)\.spotifycdn\.com|i\.ytimg\.com|lh3\.googleusercontent\.com|yt3\.ggpht\.com|a\.ltrbxd\.com|shared\.(akamai|fastly)\.steamstatic\.com|steamcdn-a\.akamaihd\.net|(upload|thumb)\.wikimedia\.org|thumbnails\.libretro\.com|media\.kitsu\.app|covers\.openlibrary\.org|books\.google\.com|pbs\.twimg\.com|cdn\.discordapp\.com|media\.discordapp\.net|images\.igdb\.com|i\.imgur\.com|cdn\.(akamai|cloudflare)\.steamstatic\.com|(tr|t\d)\.rbxcdn\.com|static-cdn\.jtvnw\.net|is\d-ssl\.mzstatic\.com|uploads\.mangadex\.org|static\.tvmaze\.com)\//; // (1.0.0) e as imagens da atividade de jogo
 export const capaOk = (u) => (typeof u === 'string' && u.length < 400 && HOSTS_CAPA.test(u) ? u : '');
 // Busca seguindo no máximo 3 redirecionamentos, e cada um precisa continuar num site permitido: um redirecionamento aberto num
 // site da lista não faz o servidor buscar outro endereço qualquer (SSRF).
@@ -141,6 +141,31 @@ export async function dadosWikidata(qids) {
 }
 const consolesTxt = (l) => (l && l.length ? (l.length > 4 ? l.slice(0, 4).join(', ') + '…' : l.join(', ')) : '');
 const milhar = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + ' mi' : n >= 1e3 ? Math.round(n / 1e3) + ' mil' : String(n));
+// (1.0.13) as imagens da Steam: os jogos novos guardam cada imagem num caminho com um código ("/apps/ID/<código>/library_capsule.jpg"),
+// e o caminho antigo ("/apps/ID/library_600x900.jpg") dá 404. A loja diz o caminho certo de cada uma (de vários jogos de uma vez)
+const STA = 'https://shared.akamai.steamstatic.com/store_item_assets/';
+async function arteSteam(ids) {
+  ids = [...new Set(ids.filter((x) => Number.isInteger(x) && x > 0))].slice(0, 30); if (!ids.length) return {};
+  const fazer = async () => {
+    const d = await pegar('https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=' + encodeURIComponent(JSON.stringify({ ids: ids.map((appid) => ({ appid })), context: { language: 'english', country_code: 'US' }, data_request: { include_assets: true } })), { json: true, ms: 4000 });
+    const out = {};
+    for (const it of ((d || {}).response || {}).store_items || []) {
+      const a = it.assets || {}, f = String(a.asset_url_format || ''); if (!Number.isInteger(it.appid) || !/^steam\/apps\/\d+\/\$\{FILENAME\}/.test(f)) continue;
+      const u = (n) => (n && /^[\w./-]{1,120}$/.test(n) ? STA + f.replace(/\?.*$/, '').replace('${FILENAME}', n) : '');
+      out[it.appid] = { capa: u(a.library_capsule_2x) || u(a.library_capsule), header: u(a.header), capsula: u(a.main_capsule), hero: u(a.library_hero), heroCap: u(a.hero_capsule) };
+    }
+    return out;
+  };
+  try { return await guardado('sta:' + ids.join(','), 86400, fazer); } catch (e) { try { return await fazer(); } catch (_) { return {}; } }
+}
+// troca as capas da Steam no caminho antigo pelas certas (se a loja disser outra)
+async function capasSteam(l) {
+  const velho = /^https:\/\/shared\.akamai\.steamstatic\.com\/store_item_assets\/steam\/apps\/(\d{1,9})\/library_600x900\.jpg$/;
+  const ids = l.map((x) => (String(x.c || '').match(velho) || [])[1]).filter(Boolean).map(Number); if (!ids.length) return l;
+  const ar = await arteSteam(ids);
+  for (const x of l) { const m = String(x.c || '').match(velho); const a = m && ar[+m[1]]; if (a) x.c = a.capa || a.capsula || a.header || x.c; }
+  return l;
+}
 export async function buscarJogoAtividade(q) {
   q = String(q || '').trim().slice(0, 80); if (q.length < 2) return [];
   const wiki = (s) => pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrlimit=12&prop=pageimages|description|pageprops&ppprop=wikibase_item&piprop=thumbnail&pithumbsize=300&pilicense=any&gsrsearch='
@@ -255,7 +280,8 @@ export async function imagensDoJogo(q) {
   for (const x of sj) {
     const b = 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/' + x.id + '/';
     try { const d = await pegar('https://api.steampowered.com/ICommunityService/GetApps/v1/?appids%5B0%5D=' + x.id, { json: true, ms: 3000 }); const ic = ((((d || {}).response || {}).apps || [])[0] || {}).icon; if (/^[0-9a-f]{40}$/.test(ic || '')) por('https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/' + x.id + '/' + ic + '.jpg', 'icone', 'Steam'); } catch (e) { /* sem ícone */ }
-    por(b + 'library_600x900.jpg', 'capa', 'Steam'); por(b + 'logo.png', 'logo', 'Steam'); por(b + 'header.jpg', 'capa', 'Steam'); por(b + 'capsule_616x353.jpg', 'capa', 'Steam'); por(b + 'library_hero.jpg', 'tela', 'Steam');
+    const ar = (await arteSteam([x.id]))[x.id] || {};
+    por(ar.capa || b + 'library_600x900.jpg', 'capa', 'Steam'); por(b + 'logo.png', 'logo', 'Steam'); por(ar.header || b + 'header.jpg', 'capa', 'Steam'); por(ar.capsula || b + 'capsule_616x353.jpg', 'capa', 'Steam'); por(ar.hero || b + 'library_hero.jpg', 'tela', 'Steam'); if (ar.heroCap) por(ar.heroCap, 'capa', 'Steam');
   }
   // App Store: o ícone dos jogos que também saíram no celular
   for (const x of ((val(ap) || {}).results || [])) {
@@ -428,7 +454,7 @@ const CLASSE = { j: /video ?game/i, jg: /video ?game/i, f: /\b(film|movie|docume
 export async function obrasWikidata(tipo, q, n = 12) {
   const re = CLASSE[tipo]; if (!re) return [];
   const r = await pegar('https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&type=item&limit=30&language=en&uselang=en&search=' + encodeURIComponent(q), { json: true, ms: 4000, init: WK });
-  const ids = (((r || {}).search) || []).filter((x) => re.test(String(x.description || '')) && !/\b(character|soundtrack|song|single|episode|season|award|company|person|family name)\b/i.test(String(x.description || ''))).map((x) => x.id).filter((x) => /^Q\d{1,12}$/.test(x)).slice(0, n);
+  const ids = (((r || {}).search) || []).filter((x) => re.test(String(x.description || '')) && !/\b(character|soundtrack|song|single|episode|season|award|company|person|family name|universe|franchise|fictional|media franchise|game engine|video game series)\b/i.test(String(x.description || ''))).map((x) => x.id).filter((x) => /^Q\d{1,12}$/.test(x)).slice(0, n);
   if (!ids.length) return [];
   const [ent, wdj] = await Promise.allSettled([
     pegar('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims|sitelinks|labels|descriptions&languages=en|pt|mul|ja&sitefilter=enwiki|jawiki|ptwiki&ids=' + ids.join('|'), { json: true, ms: 4500, init: WK }),
@@ -439,7 +465,7 @@ export async function obrasWikidata(tipo, q, n = 12) {
   for (const id of ids) {
     const e = E[id]; if (!e) continue;
     const lb = e.labels || {}, ds = e.descriptions || {}, sl = e.sitelinks || {};
-    const t = (lb.en || lb.pt || lb.mul || lb.ja || {}).value; if (!t) continue;
+    const t = String((sl.enwiki || {}).title || '').replace(/\s*\([^)]*\)$/, '') || (lb.en || lb.pt || lb.mul || lb.ja || {}).value; if (!t) continue; // o nome do artigo ("The Batman"), não o rótulo
     const quando = (((((e.claims || {}).P577 || (e.claims || {}).P580 || [])[0] || {}).mainsnak || {}).datavalue || {}).value;
     const ano = quando && /^[+]\d{4}/.test(quando.time || '') ? quando.time.slice(1, 5) : '';
     const cons = consolesTxt((plats.get(id) || {}).p);
@@ -464,6 +490,41 @@ async function apple(tipo, q) {
     return { t: corta(tipo === 'l' ? x.collectionName : x.trackName, 100), a: corta(x.artistName, 60), c: capaOk(String(x.artworkUrl100 || '').replace(/100x100bb/, '300x300bb')), u: /^https:\/\/music\.apple\.com\/[a-z]{2}\/(album|song)\/[^\s#]{1,150}$/.test(u) ? u : '', f: 'apple' };
   }).filter((x) => x.t && x.u);
 }
+// (1.0.13) a busca de todas as categorias: junta as fontes, tira os repetidos (o mesmo nome com letras maiúsculas, pontuação ou edição
+// diferente conta como o mesmo) e põe primeiro o que tem o nome procurado: o exato, depois os que começam com ele (continuações,
+// edições), depois os que têm todas as palavras; o resto vai para o fim
+const palavrasDe = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’'`´]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+const LIXO_JOGO = /\b(soundtrack|ost|demo|playtest|dlc|song pack|music pack|artbook|art book|digital art ?book|wallpapers?|season pass|expansion pass|bundle|upgrade|deluxe edition upgrade|costume|skin pack|pre-?order|bonus content)\b/i;
+const LIXO_MUSICA = /\b(karaoke|instrumental|cover|tribute|remix|rmx|sped up|slowed|8d|lullaby|ringtone)\b/i;
+export function ordenarBusca(tipo, q, lista) {
+  const musica = tipo === 'm' || tipo === 'l' || tipo === 'mu';
+  const qn = palavrasDe(q), qp = qn.split(' ').filter(Boolean); if (!qp.length) return lista;
+  const nota = (x) => {
+    const t = palavrasDe(x.t), ta = palavrasDe(x.t + ' ' + (x.a || '')), tw = new Set(t.split(' ')), aw = new Set(ta.split(' '));
+    let n;
+    if (t === qn || (musica && ta === qn)) n = 100;
+    else if (musica && (ta.startsWith(qn + ' ') || qp.every((w) => aw.has(w))) && qp.some((w) => tw.has(w))) n = ta.startsWith(qn) && t.split(' ').length <= qp.length ? 92 : 75;
+    else if (t.startsWith(qn + ' ')) n = 85;
+    else if (qp.every((w) => tw.has(w))) n = 70;
+    else if (qp.every((w) => aw.has(w))) n = 55;
+    else n = Math.round((40 * qp.filter((w) => aw.has(w)).length) / qp.length);
+    if ((tipo === 'j' || tipo === 'jg') && LIXO_JOGO.test(x.t) && !LIXO_JOGO.test(q)) n = Math.min(n - 60, 0); // DLC, trilha, artbook: não é o jogo
+    if (musica && LIXO_MUSICA.test(x.t + ' ' + (x.a || '')) && !LIXO_MUSICA.test(q)) n -= 25;
+    return n;
+  };
+  const ano = (x) => +((String(x.a || '').match(/\b(19|20)\d\d\b/) || [0])[0]);
+  const l = lista.map((x, i) => ({ x, i, n: nota(x) })).sort((a, b) => b.n - a.n || a.i - b.i);
+  const temExato = l.some((y) => y.n >= 85), out = [], vistos = new Map();
+  for (const y of l) {
+    if (temExato && y.n <= 0) continue; // procurou um nome que existe: o que não tem nada a ver com ele sai
+    const k = palavrasDe(y.x.t).replace(/ /g, '') + (musica ? '|' + palavrasDe(y.x.a).replace(/ /g, '') : '');
+    const ja = vistos.get(k) || [], a = ano(y.x);
+    const igual = ja.find((z) => musica || !a || !ano(z) || Math.abs(ano(z) - a) <= 1); // o mesmo nome em ano bem diferente é outra obra (o remake)
+    if (igual) { if (!igual.c && y.x.c) igual.c = y.x.c; continue; }
+    ja.push(y.x); vistos.set(k, ja); out.push(y.x);
+  }
+  return out;
+}
 export async function buscar(tipo, q) {
   q = String(q || '').trim().slice(0, 100); if (q.length < 2) return [];
   if (!CLASSE[tipo] && tipo !== 'm' && tipo !== 'l') return buscarBase(tipo, q);
@@ -472,16 +533,11 @@ export async function buscar(tipo, q) {
     const [b, w] = await Promise.allSettled([buscarBase(tipo, q), extra]);
     const l = b.status === 'fulfilled' ? b.value : [], w2 = w.status === 'fulfilled' ? w.value : [];
     if (b.status === 'rejected' && !w2.length) throw b.reason;
-    const chave = (x) => normJ(x.t) + '|' + ((String(x.a || '').match(/\b(19|20)\d\d\b/) || [''])[0]) + (tipo === 'm' || tipo === 'l' ? '|' + normJ(x.a) : '');
-    const so = (x) => normJ(x.t) + (tipo === 'm' || tipo === 'l' ? '|' + normJ(x.a) : '');
-    const ano = (x) => +((String(x.a || '').match(/\b(19|20)\d\d\b/) || [0])[0]);
-    const anos = new Map(); for (const x of l) { const k = so(x); if (!anos.has(k)) anos.set(k, []); anos.get(k).push(ano(x)); }
-    // do Wikidata, só o que as fontes da categoria não trouxeram (o mesmo nome sem ano, ou com um ano de diferença, conta como repetido)
-    const novos = w2.filter((x) => { const v = anos.get(so(x)); if (!v) return true; const y = ano(x); return !!y && v.every((z) => z && Math.abs(z - y) > 1); });
     const max = tipo === 'jg' ? 18 : 20;
-    return [...l, ...novos].slice(0, max);
+    const fim = ordenarBusca(tipo, q, [...l, ...w2]).slice(0, max);
+    return tipo === 'j' || tipo === 'jg' ? capasSteam(fim) : fim;
   };
-  try { return await guardado('b13:' + tipo + ':' + encodeURIComponent(q.toLowerCase()), 21600, fazer); } catch (e) { return fazer(); }
+  try { return await guardado('b14:' + tipo + ':' + encodeURIComponent(q.toLowerCase()), 21600, fazer); } catch (e) { return fazer(); }
 }
 
 // ---------- YouTube: busca de vídeos (a página pública de resultados) ----------
@@ -643,4 +699,76 @@ export async function twVideo(request, u, env) {
   const cab = new Headers({ 'Content-Type': 'video/mp4', 'Accept-Ranges': 'bytes', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Access-Control-Allow-Origin': '*' });
   for (const k of ['Content-Length', 'Content-Range']) { const v = r.headers.get(k); if (v) cab.set(k, v); }
   return new Response(r.body, { status: r.status, headers: cab });
+}
+
+// ---------- (1.0.13) temporadas e episódios de séries e animes do Mural ----------
+// A lista vem do TVmaze (API aberta: temporadas, episódios, datas, imagens e a nota de quem usa o site). A nota do IMDb de cada episódio
+// vem do OMDb quando o servidor tem a chave dele (OMDB_KEY); a do Rotten Tomatoes só existe para a série inteira (o OMDb manda quando tem)
+const TVM = 'https://api.tvmaze.com';
+async function imdbDoItem(u) {
+  const m = /imdb\.com\/title\/(tt\d{5,10})/.exec(u || ''); if (m) return m[1];
+  let qid = '';
+  const al = /anilist\.co\/anime\/(\d{1,9})/.exec(u || '');
+  if (al) {
+    const d = await pegar('https://www.wikidata.org/w/api.php?action=query&format=json&list=search&srlimit=1&srsearch=' + encodeURIComponent('haswbstatement:P8729=' + al[1]), { json: true, ms: 4000, init: WK });
+    qid = (((d || {}).query || {}).search || [])[0]?.title || '';
+  }
+  const wk = /en\.wikipedia\.org\/wiki\/([^?#]{1,200})/.exec(u || '');
+  if (wk) {
+    const d = await pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&prop=pageprops&ppprop=wikibase_item&redirects=1&titles=' + encodeURIComponent(decodeURIComponent(wk[1]).replace(/_/g, ' ')), { json: true, ms: 4000, init: WK });
+    qid = ((((d || {}).query || {}).pages || [])[0]?.pageprops || {}).wikibase_item || '';
+  }
+  const wd = /wikidata\.org\/wiki\/(Q\d{1,12})/.exec(u || ''); if (wd) qid = wd[1];
+  if (!/^Q\d{1,12}$/.test(qid)) return '';
+  const e = await pegar('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims&ids=' + qid, { json: true, ms: 4000, init: WK });
+  const v = ((((((e || {}).entities || {})[qid] || {}).claims || {}).P345 || [])[0] || {}).mainsnak?.datavalue?.value;
+  return /^tt\d{5,10}$/.test(v || '') ? v : '';
+}
+const limpaHtml = (s) => ent(String(s || '').replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
+export async function episodios(u, t, omdb = '') {
+  u = String(u || '').slice(0, 200); t = String(t || '').trim().slice(0, 100);
+  const fazer = async () => {
+    let imdb = ''; try { imdb = await imdbDoItem(u); } catch (e) { /* procura pelo nome */ }
+    let show = null;
+    if (imdb) { try { show = await pegar(TVM + '/lookup/shows?imdb=' + imdb, { json: true, ms: 4000 }); } catch (e) { /* pelo nome */ } }
+    if (!show && t) { try { show = await pegar(TVM + '/singlesearch/shows?q=' + encodeURIComponent(t.replace(/\s*(season|temporada|part|parte)\s*\d+.*$/i, '')), { json: true, ms: 4000 }); } catch (e) { /* não achou */ } }
+    if (!show || !Number.isInteger(show.id)) return { erro: 'nao-achei' };
+    const d = await pegar(TVM + '/shows/' + show.id + '?embed[]=seasons&embed[]=episodes', { json: true, ms: 6000 });
+    imdb = imdb || ((d.externals || {}).imdb || '');
+    const img = (x) => capaOk(String((x && (x.medium || x.original)) || ''));
+    const temps = new Map();
+    for (const s of ((d._embedded || {}).seasons || [])) if (Number.isInteger(s.number) && s.number > 0) temps.set(s.number, { n: s.number, nome: corta(s.name, 80), img: img(s.image), ano: String(s.premiereDate || '').slice(0, 4), fim: String(s.endDate || '').slice(0, 10), eps: [] });
+    for (const e of ((d._embedded || {}).episodes || [])) {
+      if (!Number.isInteger(e.season) || !Number.isInteger(e.number) || e.type === 'insignificant_special') continue;
+      if (!temps.has(e.season)) temps.set(e.season, { n: e.season, nome: '', img: '', ano: String(e.airdate || '').slice(0, 4), fim: '', eps: [] });
+      temps.get(e.season).eps.push({ n: e.number, t: corta(e.name, 120), d: String(e.airdate || '').slice(0, 10), min: e.runtime | 0, tv: e.rating && e.rating.average ? +e.rating.average : 0, img: img(e.image), r: corta(limpaHtml(e.summary), 400) });
+    }
+    const lista = [...temps.values()].filter((x) => x.eps.length).sort((a, b) => a.n - b.n);
+    for (const x of lista) x.eps.sort((a, b) => a.n - b.n);
+    // as notas do IMDb (e a do Rotten Tomatoes da série, quando existe), pelo OMDb
+    let notas = null;
+    if (omdb && imdb) {
+      notas = {};
+      const k = encodeURIComponent(omdb);
+      const [se, ...ts] = await Promise.allSettled([pegar('https://www.omdbapi.com/?i=' + imdb + '&apikey=' + k, { json: true, ms: 5000 }),
+        ...lista.slice(0, 40).map((x) => pegar('https://www.omdbapi.com/?i=' + imdb + '&Season=' + x.n + '&apikey=' + k, { json: true, ms: 5000 }))]);
+      const sv = se.status === 'fulfilled' ? se.value : {};
+      for (const r of (sv && sv.Ratings) || []) {
+        if (/internet movie/i.test(r.Source)) notas.imdb = parseFloat(r.Value) || 0;
+        if (/rotten/i.test(r.Source)) notas.rt = parseInt(r.Value, 10) || 0;
+      }
+      if (!notas.imdb && sv && parseFloat(sv.imdbRating)) notas.imdb = parseFloat(sv.imdbRating);
+      ts.forEach((r, i) => {
+        if (r.status !== 'fulfilled' || !r.value || !Array.isArray(r.value.Episodes)) return;
+        const temp = lista[i];
+        for (const e of r.value.Episodes) { const ep = temp.eps.find((x) => x.n === +e.Episode); const v = parseFloat(e.imdbRating); if (ep && v > 0) ep.im = v; }
+      });
+    }
+    return { s: { id: show.id, t: corta(d.name, 100), tt: imdb, img: img(d.image), tv: d.rating && d.rating.average ? +d.rating.average : 0, ...(notas || {}) , omdb: !!notas }, temps: lista };
+  };
+  const k = 'ep2:' + (omdb ? 'o:' : '') + encodeURIComponent(u || t.toLowerCase());
+  let c = null; try { c = cache(); const ja = await c.match(new Request('https://cache.aero/' + k)); if (ja) return ja.json(); } catch (e) { c = null; }
+  const v = await fazer();
+  if (c && !v.erro) await c.put(new Request('https://cache.aero/' + k), new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=43200' } })); // meio dia (episódio novo aparece no mesmo dia)
+  return v;
 }

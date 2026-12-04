@@ -20,7 +20,9 @@ public class AeroFcm extends FirebaseMessagingService {
 
     @Override
     public void onMessageReceived(RemoteMessage m) {
-        try { AeroPushJob.checar(getApplicationContext()); } catch (Exception e) { /* a checagem de tempos em tempos pega depois */ }
+        boolean mostrou = true;
+        try { mostrou = AeroPushJob.checar(getApplicationContext()); } catch (Exception e) { /* a checagem de tempos em tempos pega depois */ }
+        if (!mostrou && "n".equals(m.getData().get("k"))) AeroPushJob.reavivar(getApplicationContext()); // (1.0.13) ver reavivar
     }
 
     // pede o token do push do Google (se o celular tiver) e entrega ao servidor

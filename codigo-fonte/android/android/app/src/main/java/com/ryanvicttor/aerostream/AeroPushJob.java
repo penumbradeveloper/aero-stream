@@ -90,11 +90,13 @@ public class AeroPushJob extends JobService {
         }).start();
     }
 
-    static void checar(Context ctx) throws Exception {
-        if (AeroNotif.naTela) return; // o app está aberto: os avisos chegam por ele
+    // (1.0.13) devolve se mostrou alguma coisa (aviso ou tela de chamada): o toque urgente do Google que não mostra nada faz o Google atrasar
+    // os próximos (ver AeroFcm)
+    static boolean checar(Context ctx) throws Exception {
+        if (AeroNotif.naTela) return true; // o app está aberto: os avisos chegam por ele
         SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String t = sp.getString("t", ""), api = sp.getString("api", "");
-        if (t.isEmpty() || !api.startsWith("https://")) { cancelar(ctx); return; }
+        if (t.isEmpty() || !api.startsWith("https://")) { cancelar(ctx); return false; }
         HttpURLConnection con = (HttpURLConnection) new URL(api + "/api/push/novas").openConnection();
         con.setConnectTimeout(8000);
         con.setReadTimeout(10000);
@@ -104,12 +106,12 @@ public class AeroPushJob extends JobService {
         JSONObject corpo = new JSONObject();
         corpo.put("t", t);
         try (OutputStream o = con.getOutputStream()) { o.write(corpo.toString().getBytes(StandardCharsets.UTF_8)); }
-        if (con.getResponseCode() != 200) { con.disconnect(); return; }
+        if (con.getResponseCode() != 200) { con.disconnect(); return false; }
         ByteArrayOutputStream buf = new ByteArrayOutputStream();
         try (InputStream in = con.getInputStream()) { byte[] b = new byte[4096]; int n; while ((n = in.read(b)) > 0 && buf.size() < 200000) buf.write(b, 0, n); }
         con.disconnect();
         JSONObject d = new JSONObject(buf.toString("UTF-8"));
-        if (d.optBoolean("fim")) { sp.edit().clear().apply(); cancelar(ctx); return; }
+        if (d.optBoolean("fim")) { sp.edit().clear().apply(); cancelar(ctx); return false; }
         // (1.0.2) as conversas lidas em outro aparelho: a notificação delas sai daqui
         JSONArray lidas = d.optJSONArray("lidas");
         if (lidas != null && lidas.length() > 0) {
@@ -119,15 +121,16 @@ public class AeroPushJob extends JobService {
         // (1.0.11) chamadas: as que acabaram param de tocar; a mais nova tocando abre a tela de chamada
         JSONArray cf = d.optJSONArray("cfim");
         if (cf != null) for (int i = 0; i < cf.length(); i++) AeroToqueServico.parar(ctx, cf.optString(i, ""));
+        boolean mostrou = false;
         JSONArray chs = d.optJSONArray("chamadas");
         if (chs != null && chs.length() > 0) {
             JSONObject c = chs.getJSONObject(chs.length() - 1);
             boolean acabou = false;
             if (cf != null) for (int i = 0; i < cf.length(); i++) if (cf.optString(i, "").equals(c.optString("cid", ""))) acabou = true;
-            if (!acabou) AeroToqueServico.tocar(ctx, c);
+            if (!acabou) { AeroToqueServico.tocar(ctx, c); mostrou = true; }
         }
         JSONArray l = d.optJSONArray("novas");
-        if (l == null || l.length() == 0) return;
+        if (l == null || l.length() == 0) return mostrou;
         Map<String, JSONObject> ult = new LinkedHashMap<>();
         Map<String, Integer> qtd = new LinkedHashMap<>();
         for (int i = 0; i < l.length(); i++) {
@@ -146,7 +149,28 @@ public class AeroPushJob extends JobService {
             String g = x.optString("g", ""), de = x.optString("de", "Aero");
             String q = n > 1 ? (en ? n + " new messages" : n + " mensagens novas") : (en ? "New message" : "Nova mensagem");
             mostrar(ctx, e.getKey(), g.isEmpty() ? de : g, g.isEmpty() ? q : de + ": " + q);
+            mostrou = true;
         }
+        return mostrou;
+    }
+
+    // (1.0.13) o toque urgente chegou e não havia nada novo para mostrar (o app no fundo já tinha avisado, ou outro toque já trouxe tudo):
+    // publica de novo, em silêncio, o aviso mais recente que já está na barra. O Google atrasa os toques urgentes de quem não mostra nada
+    static void reavivar(Context ctx) {
+        try {
+            if (Build.VERSION.SDK_INT < 23) return;
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            android.service.notification.StatusBarNotification melhor = null;
+            for (android.service.notification.StatusBarNotification s : nm.getActiveNotifications()) {
+                if ((s.getNotification().flags & android.app.Notification.FLAG_GROUP_SUMMARY) != 0) continue;
+                if (melhor == null || s.getPostTime() > melhor.getPostTime()) melhor = s;
+            }
+            if (melhor == null) return;
+            android.app.Notification n = melhor.getNotification();
+            n.flags |= android.app.Notification.FLAG_ONLY_ALERT_ONCE;
+            nm.notify(melhor.getTag(), melhor.getId(), n);
+        } catch (Exception e) { /* ok */ }
     }
 
     private static void mostrar(Context ctx, String cid, String titulo, String texto) {

@@ -318,7 +318,7 @@ export class Social {
   // estrelas) e um comentário. Cada categoria fica numa chave própria (o perfil continua leve na lista de amigos)
   async salvarMural(conta, b) {
     if (!this.hub.limitar('mural:' + conta.id, 20, 60000)) return erro('Calma: muitas mudanças no mural.');
-    const LINK = /^https:\/\/(www\.imdb\.com\/title\/tt\d+\/|anilist\.co\/(anime|manga)\/\d+|www\.deezer\.com\/(track|album)\/\d+|open\.spotify\.com\/(track|album)\/[A-Za-z0-9]{22}|music\.youtube\.com\/(watch\?v=[A-Za-z0-9_-]{11}|playlist\?list=[A-Za-z0-9_-]{10,60})|store\.steampowered\.com\/app\/\d+\/|letterboxd\.com\/film\/[a-z0-9-]+\/|kitsu\.app\/(anime|manga)\/\d+$|openlibrary\.org\/works\/OL\d+W$|books\.google\.com\/books\?id=[\w-]{6,20}$|en\.wikipedia\.org\/wiki\/[A-Za-z0-9_%().,'!-]+$)/;
+    const LINK = /^https:\/\/(www\.imdb\.com\/title\/tt\d+\/|anilist\.co\/(anime|manga)\/\d+|www\.deezer\.com\/(track|album)\/\d+|open\.spotify\.com\/(track|album)\/[A-Za-z0-9]{22}|music\.youtube\.com\/(watch\?v=[A-Za-z0-9_-]{11}|playlist\?list=[A-Za-z0-9_-]{10,60})|store\.steampowered\.com\/app\/\d+\/|letterboxd\.com\/film\/[a-z0-9-]+\/|kitsu\.app\/(anime|manga)\/\d+$|openlibrary\.org\/works\/OL\d+W$|books\.google\.com\/books\?id=[\w-]{6,20}$|en\.wikipedia\.org\/wiki\/[A-Za-z0-9_%().,'!-]+$|www\.wikidata\.org\/wiki\/Q\d{1,12}$|mangadex\.org\/title\/[0-9a-f-]{36}$|music\.apple\.com\/[a-z]{2}\/(album|song)\/[^\s#]{1,150}$)/;
     const limpa = (v, n) => txt(String(v || '').replace(/[\u0000-\u0009\u000b-\u001f]/g, ''), n);
     const item = (x) => {
       if (!x || typeof x !== 'object') return null;
@@ -1077,6 +1077,7 @@ export class Social {
       const viva = cv.cham && Object.keys(cv.cham.quem || {}).length ? cv.cham.id : null;
       if (!viva && !b.retomar) return erro('Essa chamada já acabou.', 409);
       await this.chamadaEntrar(cv, conta.id, dev, viva || id, false, !!b.retomar);
+      await this.hub.push.fimChamada(conta.id, cv.id).catch(() => {}); // (1.0.12) atendeu: para de tocar nos outros aparelhos (e não volta a tocar ao sair do app)
       return resposta({ ok: true, entrou: cv.cham ? cv.cham.id : id, convidados: [] });
     } else if (acao === 'sair') await this.chamadaSair(cv, conta.id, dev);
     else if (acao === 'cancelar') { this.avisar(alvos, { tipo: 'chamada-fim', cid: cv.id, id }); for (const x of alvos) await this.hub.push.fimChamada(x, cv.id).catch(() => {}); await this.chamadaSair(cv, conta.id, dev); }

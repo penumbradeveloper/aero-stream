@@ -379,13 +379,13 @@
         grade.replaceChildren(...l.map((i) => {
           const b = h('button', { type: 'button', class: 'jog-gal-it', title: [i.n, i.o, ROT_K[i.k]].filter(Boolean).join(' · '), onclick: () => {
             x[alvoGal] = i.u; mostrarImg(alvoGal); pintarPrev(); grade.querySelectorAll('.jog-gal-it.sel').forEach((e) => e.classList.remove('sel')); b.classList.add('sel');
-          } }, h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', draggable: 'false', src: capa(i.u) }), h('small', { class: 'jog-ell' }, i.o + (i.k === 'logo' || i.k === 'tela' ? ' · ' + ROT_K[i.k] : '')));
+          } }, h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer', draggable: 'false', src: capa(i.u) }), h('small', { class: 'jog-ell' }, i.o + (i.k === 'logo' || i.k === 'tela' || i.k === 'icone' ? ' · ' + ROT_K[i.k] : '')));
           b.querySelector('img').addEventListener('error', () => b.remove());
           if (x.li === i.u || x.si === i.u) b.classList.add('sel');
           return b;
         }), ...(l.length ? [] : [h('div', { class: 'peq suave jog-res-msg' }, T('Nenhuma imagem encontrada para esse nome.', 'No pictures found for that name.'))]));
       };
-      const filtro = U().seg([['todas', T('Todas', 'All')], ['capa', T('Capas', 'Covers')], ['logo', 'Logos'], ['tela', T('Telas', 'Screens')]], filtroGal, (v) => { filtroGal = v; pintarGrade(); });
+      const filtro = U().seg([['todas', T('Todas', 'All')], ['capa', T('Capas', 'Covers')], ['logo', 'Logos'], ['icone', T('Ícones', 'Icons')], ['tela', T('Telas', 'Screens')]], filtroGal, (v) => { filtroGal = v; pintarGrade(); });
       const alvo = U().seg([['li', T('Ícone grande', 'Large icon')], ['si', T('Ícone pequeno', 'Small icon')]], alvoGal, (v) => { alvoGal = v; });
       filtro.classList.add('quebra'); alvo.classList.add('quebra');
       galeria.replaceChildren(

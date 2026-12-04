@@ -4,6 +4,8 @@
 // aparelho de quem vê o perfil não fala com nenhum site de fora.
 
 const UA = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36', 'Accept-Language': 'pt-BR,pt;q=0.9,en;q=0.8' };
+// (1.0.13) a Wikipédia e o Commons recusam (429) quem não se identifica com um endereço de contato: o do site público do Aero
+const UA_WIKI = 'AeroStream/1.0 (https://web.aerostream.workers.dev/; metadados de mídia) fetch';
 const cache = () => caches.default;
 
 async function pegar(url, { json = false, init = {}, ms = 5000 } = {}) {
@@ -19,6 +21,7 @@ async function guardado(chave, seg, fazer) {
   const k = new Request('https://cache.aero/' + chave), c = cache();
   const ja = await c.match(k); if (ja) return ja.json();
   const v = await fazer();
+  if (Array.isArray(v) && !v.length) return v; // (1.0.13) vazio não fica guardado: uma fonte fora do ar (ou recusando) não esconde o resultado por horas
   await c.put(k, new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + seg } }));
   return v;
 }
@@ -26,7 +29,7 @@ const ent = (s) => String(s || '').replace(/&amp;/g, '&').replace(/&#0?39;|&apos
 const corta = (s, n) => ent(s).slice(0, n);
 
 // ---------- capas: só destes sites ----------
-export const HOSTS_CAPA = /^https:\/\/(m\.media-amazon\.com|s4\.anilist\.co|(cdn|e-cdns)-images\.dzcdn\.net|i\.scdn\.co|image-cdn-(ak|fa)\.spotifycdn\.com|i\.ytimg\.com|lh3\.googleusercontent\.com|yt3\.ggpht\.com|a\.ltrbxd\.com|shared\.(akamai|fastly)\.steamstatic\.com|steamcdn-a\.akamaihd\.net|(upload|thumb)\.wikimedia\.org|thumbnails\.libretro\.com|media\.kitsu\.app|covers\.openlibrary\.org|books\.google\.com|pbs\.twimg\.com|cdn\.discordapp\.com|media\.discordapp\.net|images\.igdb\.com|i\.imgur\.com|cdn\.(akamai|cloudflare)\.steamstatic\.com|(tr|t\d)\.rbxcdn\.com|static-cdn\.jtvnw\.net)\//; // (1.0.0) e as imagens da atividade de jogo
+export const HOSTS_CAPA = /^https:\/\/(m\.media-amazon\.com|s4\.anilist\.co|(cdn|e-cdns)-images\.dzcdn\.net|i\.scdn\.co|image-cdn-(ak|fa)\.spotifycdn\.com|i\.ytimg\.com|lh3\.googleusercontent\.com|yt3\.ggpht\.com|a\.ltrbxd\.com|shared\.(akamai|fastly)\.steamstatic\.com|steamcdn-a\.akamaihd\.net|(upload|thumb)\.wikimedia\.org|thumbnails\.libretro\.com|media\.kitsu\.app|covers\.openlibrary\.org|books\.google\.com|pbs\.twimg\.com|cdn\.discordapp\.com|media\.discordapp\.net|images\.igdb\.com|i\.imgur\.com|cdn\.(akamai|cloudflare)\.steamstatic\.com|(tr|t\d)\.rbxcdn\.com|static-cdn\.jtvnw\.net|is\d-ssl\.mzstatic\.com|uploads\.mangadex\.org)\//; // (1.0.0) e as imagens da atividade de jogo
 export const capaOk = (u) => (typeof u === 'string' && u.length < 400 && HOSTS_CAPA.test(u) ? u : '');
 // Busca seguindo no máximo 3 redirecionamentos, e cada um precisa continuar num site permitido: um redirecionamento aberto num
 // site da lista não faz o servidor buscar outro endereço qualquer (SSRF).
@@ -113,11 +116,35 @@ export function parecido(q, nome) {
   for (const x of pa) { const k = resto.indexOf(x); if (k >= 0) { c++; resto.splice(k, 1); } }
   return Math.round(65 * (2 * c) / ((pa.length + pb.length) || 1)); // parecido de letras (erros de digitação)
 }
+// (1.0.13) Wikidata: os consoles de cada jogo (o remake de PS4 e o original de PS2 ficam diferentes na lista) e o logo oficial dele
+const WK = { headers: { 'User-Agent': UA_WIKI } };
+const CURTO = { 'PlayStation 5': 'PS5', 'PlayStation 4': 'PS4', 'PlayStation 3': 'PS3', 'PlayStation 2': 'PS2', PlayStation: 'PS1', 'PlayStation Portable': 'PSP', 'PlayStation Vita': 'PS Vita',
+  'Nintendo Switch 2': 'Switch 2', 'Nintendo Switch': 'Switch', 'Microsoft Windows': 'PC', Windows: 'PC', 'Xbox Series X and Series S': 'Xbox Series', 'Xbox Series X/S': 'Xbox Series', 'Xbox One': 'Xbox One', 'Xbox 360': 'Xbox 360', Xbox: 'Xbox',
+  'Nintendo Entertainment System': 'NES', 'Super Nintendo Entertainment System': 'SNES', 'Nintendo 64': 'N64', 'Nintendo GameCube': 'GameCube', 'Game Boy Advance': 'GBA', 'Game Boy Color': 'GBC', 'Game Boy': 'Game Boy',
+  'Nintendo DS': 'DS', 'Nintendo 3DS': '3DS', Wii: 'Wii', 'Wii U': 'Wii U', macOS: 'Mac', 'Classic Mac OS': 'Mac', Linux: 'Linux', Android: 'Android', iOS: 'iOS', 'Sega Genesis': 'Mega Drive', 'Mega Drive': 'Mega Drive', 'Sega Saturn': 'Saturn', Dreamcast: 'Dreamcast', 'Arcade video game': 'Arcade', 'arcade video game machine': 'Arcade', Stadia: 'Stadia' };
+const CONHECIDOS = { Q10680: 'PS2', Q10683: 'PS3', Q5014725: 'PS4' };
+export async function dadosWikidata(qids) {
+  qids = [...new Set(qids.filter((q) => /^Q\d{1,12}$/.test(q)))].slice(0, 40); const out = new Map(); if (!qids.length) return out;
+  const d = await pegar('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims&ids=' + qids.join('|'), { json: true, ms: 4000, init: WK });
+  const ids = (c, p) => ((c && c[p]) || []).map((x) => x && x.mainsnak && x.mainsnak.datavalue && x.mainsnak.datavalue.value).filter(Boolean);
+  const plats = new Set();
+  for (const q of qids) { const c = (((d || {}).entities || {})[q] || {}).claims || {}; const pl = ids(c, 'P400').map((v) => v.id).filter((x) => /^Q\d+$/.test(x)); pl.forEach((x) => plats.add(x)); out.set(q, { pl, logos: ids(c, 'P154').filter((v) => typeof v === 'string'), imgs: ids(c, 'P18').filter((v) => typeof v === 'string') }); }
+  const nomes = { ...CONHECIDOS }, falta = [...plats].filter((x) => !nomes[x]);
+  if (falta.length) {
+    try {
+      const l = await pegar('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=labels&languages=en|mul&ids=' + falta.slice(0, 50).join('|'), { json: true, ms: 3000, init: WK });
+      for (const q of falta) { const lb = ((((l || {}).entities || {})[q] || {}).labels) || {}; const n = (lb.en || lb.mul || {}).value; if (n) nomes[q] = CURTO[n] || (n.length <= 16 ? n : ''); }
+    } catch (e) { /* sem os nomes */ }
+  }
+  for (const v of out.values()) { const vistos = new Set(); v.p = v.pl.map((x) => nomes[x]).filter((n) => n && !vistos.has(n) && vistos.add(n)); }
+  return out;
+}
+const consolesTxt = (l) => (l && l.length ? (l.length > 4 ? l.slice(0, 4).join(', ') + '…' : l.join(', ')) : '');
 const milhar = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1).replace('.0', '') + ' mi' : n >= 1e3 ? Math.round(n / 1e3) + ' mil' : String(n));
 export async function buscarJogoAtividade(q) {
   q = String(q || '').trim().slice(0, 80); if (q.length < 2) return [];
-  const wiki = (s) => pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrlimit=10&prop=pageimages|description&piprop=thumbnail&pithumbsize=300&pilicense=any&gsrsearch='
-    + encodeURIComponent(s + ' hastemplate:"Infobox video game"'), { json: true, ms: 4000, init: { headers: { 'User-Agent': 'AeroStream/1.0 (games search)' } } });
+  const wiki = (s) => pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrlimit=12&prop=pageimages|description|pageprops&ppprop=wikibase_item&piprop=thumbnail&pithumbsize=300&pilicense=any&gsrsearch='
+    + encodeURIComponent(s + ' hastemplate:"Infobox video game"'), { json: true, ms: 4000, init: { headers: { 'User-Agent': UA_WIKI } } });
   const [st, sg, wk, rb] = await Promise.allSettled([
     pegar('https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=' + encodeURIComponent(q), { json: true, ms: 4000 }),
     pegar('https://store.steampowered.com/search/suggest?f=games&cc=US&l=english&realm=1&use_store_query=1&use_search_spellcheck=1&term=' + encodeURIComponent(q), { ms: 4000 }),
@@ -145,12 +172,14 @@ export async function buscarJogoAtividade(q) {
       lista.push({ t: corta(x.name, 100), a: x.metascore ? 'Metacritic ' + x.metascore : 'Steam', c: 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/' + x.id + '/library_600x900.jpg', u: 'https://store.steampowered.com/app/' + x.id + '/', f: 'steam', sid: x.id, p: parecido(q, x.name) });
     }
   }
+  let wd = new Map(); try { wd = await dadosWikidata(paginas.map((p) => (p.pageprops || {}).wikibase_item || '')); } catch (e) { /* sem os consoles */ }
   for (const pg of paginas.sort((a, b) => a.index - b.index)) {
     const titulo = String(pg.title || '').replace(/ \((\d{4} )?video game\)$/, ''); if (!titulo) continue;
     const ano = (String(pg.description || '').match(/\b(19|20)\d\d\b/) || [''])[0];
-    const s = lista.find((x) => x.f === 'steam' && normJ(x.t) === normJ(titulo));
-    if (s) { if (ano) s.a = [ano, s.a === 'Steam' ? '' : s.a].filter(Boolean).join(' · '); continue; }
-    lista.push({ t: corta(titulo, 100), a: ano || corta(pg.description, 60), c: capaOk(String((pg.thumbnail && pg.thumbnail.source) || '').replace(/\?.*$/, '')), u: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(String(pg.title).replace(/ /g, '_')), f: 'wiki', p: parecido(q, titulo) });
+    const cons = consolesTxt((wd.get((pg.pageprops || {}).wikibase_item) || {}).p);
+    const s = lista.find((x) => x.f === 'steam' && normJ(x.t) === normJ(titulo) && !x.junto);
+    if (s) { s.junto = true; s.a = [ano, cons, s.a === 'Steam' ? '' : s.a].filter(Boolean).join(' · ') || s.a; continue; }
+    lista.push({ t: corta(titulo, 100), a: [ano, cons].filter(Boolean).join(' · ') || corta(pg.description, 60), c: capaOk(String((pg.thumbnail && pg.thumbnail.source) || '').replace(/\?.*$/, '')), u: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(String(pg.title).replace(/ /g, '_')), f: 'wiki', p: parecido(q, titulo) });
   }
   // Roblox: as experiências (com quantos estão jogando agora)
   const rob = [];
@@ -186,28 +215,54 @@ export async function buscarJogoAtividade(q) {
 // (1.0.0) as imagens de um jogo para escolher o ícone da atividade (como no Playnite): as do artigo da Wikipédia (a capa de cada versão),
 // os logos e capas do Wikimedia Commons com o nome do jogo e, se o jogo estiver na Steam, a capa, o banner, o logo e o ícone de lá.
 // Cada imagem: u (link, sempre de um site que a capa() busca), k (capa, logo, tela ou icone) e o (de onde veio)
+// (1.0.13) mais imagens para escolher: as dos artigos de TODAS as versões (o remake de PS4 e o original de PS2), o logo oficial do
+// Wikidata, os logos e capas do Commons (busca pelo nome e pelo "nome logo"), a capa, o banner, o fundo, o logo e o ícone da Steam e o
+// ícone da App Store (jogos que também saíram no celular)
 export async function imagensDoJogo(q) {
   q = String(q || '').trim().slice(0, 100); if (q.length < 2) return [];
   const palavras = normJ(q).length ? q.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').split(/[^a-z0-9]+/).filter((w) => w.length > 1 && !['the', 'of', 'a', 'and', 'de', 'do', 'da'].includes(w)) : [];
   const temNome = (t) => { const n = String(t || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, ''); return palavras.length && palavras.filter((w) => n.includes(w)).length >= Math.max(1, Math.ceil(palavras.length * 0.6)); };
-  const wk = { headers: { 'User-Agent': 'AeroStream/1.0 (games search)' } };
   const II = '&prop=imageinfo&iiprop=url|size|mime&iiurlwidth=600';
-  const [art, com, st] = await Promise.allSettled([
-    pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&generator=images&gimlimit=50&titles=' + encodeURIComponent(q + '|' + q + ' (video game)') + II, { json: true, ms: 4500, init: wk }),
-    pegar('https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=24&gsrsearch=' + encodeURIComponent(q) + II, { json: true, ms: 4500, init: wk }),
-    pegar('https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=' + encodeURIComponent(q), { json: true, ms: 4000 }),
-  ]);
   const val = (r) => (r.status === 'fulfilled' ? r.value : null);
+  // os artigos do jogo (todas as versões com esse nome) e o item do Wikidata de cada um
+  const [busca, st, com, coml, ap] = await Promise.allSettled([
+    pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrlimit=6&prop=pageimages|pageprops&piprop=name&ppprop=wikibase_item&gsrsearch=' + encodeURIComponent(q + ' hastemplate:"Infobox video game"'), { json: true, ms: 4500, init: WK }),
+    pegar('https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=' + encodeURIComponent(q), { json: true, ms: 4000 }),
+    pegar('https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=50&gsrsearch=' + encodeURIComponent('"' + q.replace(/"/g, '') + '" filetype:bitmap|drawing') + II, { json: true, ms: 4500, init: WK }),
+    pegar('https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrnamespace=6&gsrlimit=30&gsrsearch=' + encodeURIComponent(q + ' logo') + II, { json: true, ms: 4500, init: WK }),
+    pegar('https://itunes.apple.com/search?entity=software&limit=8&term=' + encodeURIComponent(q), { json: true, ms: 4000 }),
+  ]);
+  const artigos = ((((val(busca) || {}).query) || {}).pages || []).sort((x, y) => x.index - y.index).filter((p) => temNome(String(p.title || '').replace(/\(.*?\)/g, ''))).slice(0, 4);
+  const principal = new Set(artigos.map((p) => String(p.pageimage || '').replace(/_/g, ' ')).filter(Boolean)); // a capa do quadro de cada artigo
+  const [art, wd] = await Promise.allSettled([
+    artigos.length ? pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=images&gimlimit=80&titles=' + encodeURIComponent(artigos.map((p) => p.title).join('|')) + II, { json: true, ms: 4500, init: WK }) : null,
+    dadosWikidata(artigos.map((p) => (p.pageprops || {}).wikibase_item || '')),
+  ]);
+  // o logo e a imagem oficiais do Wikidata (arquivos do Commons)
+  const oficiais = []; for (const v of ((val(wd) || new Map()).values())) { for (const f of v.logos || []) oficiais.push(['logo', f]); for (const f of v.imgs || []) oficiais.push(['capa', f]); }
+  let ofi = null;
+  if (oficiais.length) { try { ofi = await pegar('https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&titles=' + encodeURIComponent(oficiais.slice(0, 20).map(([, f]) => 'File:' + f).join('|')) + II, { json: true, ms: 3500, init: WK }); } catch (e) { /* sem */ } }
   const out = [], vistos = new Set();
-  const por = (u, k, o) => { u = capaOk(u); if (u && !vistos.has(u) && out.length < 40) { vistos.add(u); out.push({ u, k, o }); } };
-  // Steam: só se o nome bater
-  const sj = (((val(st) || {}).items) || []).find((x) => x.type === 'app' && Number.isInteger(x.id) && normJ(x.name) === normJ(q));
-  if (sj) {
-    const b = 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/' + sj.id + '/';
-    try { const d = await pegar('https://api.steampowered.com/ICommunityService/GetApps/v1/?appids%5B0%5D=' + sj.id, { json: true, ms: 3000 }); const ic = ((((d || {}).response || {}).apps || [])[0] || {}).icon; if (/^[0-9a-f]{40}$/.test(ic || '')) por('https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/' + sj.id + '/' + ic + '.jpg', 'icone', 'Steam'); } catch (e) { /* sem ícone */ }
-    por(b + 'library_600x900.jpg', 'capa', 'Steam'); por(b + 'logo.png', 'logo', 'Steam'); por(b + 'header.jpg', 'capa', 'Steam');
+  const por = (u, k, o) => { u = capaOk(u); if (u && !vistos.has(u) && out.length < 90) { vistos.add(u); out.push({ u, k, o }); } };
+  const limpa = (u) => String(u || '').replace(/\?.*$/, '');
+  for (const pg of ((ofi || {}).query || {}).pages || []) {
+    const ii = (pg.imageinfo || [])[0]; if (!ii) continue;
+    const nome = String(pg.title || '').replace(/^File:/, ''), k = (oficiais.find(([, f]) => f.replace(/_/g, ' ') === nome) || ['logo'])[0];
+    por(limpa(ii.thumburl || ii.url), k, 'Wikidata');
   }
-  const tipoDe = (titulo, ii) => (/logo|wordmark/i.test(titulo) || ii.mime === 'image/svg+xml' ? 'logo' : /cover|box|capa|packag/i.test(titulo) || (ii.height > ii.width * 1.1) ? 'capa' : 'tela');
+  // Steam: só se o nome bater
+  const sj = (((val(st) || {}).items) || []).filter((x) => x.type === 'app' && Number.isInteger(x.id) && normJ(x.name) === normJ(q)).slice(0, 2);
+  for (const x of sj) {
+    const b = 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/' + x.id + '/';
+    try { const d = await pegar('https://api.steampowered.com/ICommunityService/GetApps/v1/?appids%5B0%5D=' + x.id, { json: true, ms: 3000 }); const ic = ((((d || {}).response || {}).apps || [])[0] || {}).icon; if (/^[0-9a-f]{40}$/.test(ic || '')) por('https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/' + x.id + '/' + ic + '.jpg', 'icone', 'Steam'); } catch (e) { /* sem ícone */ }
+    por(b + 'library_600x900.jpg', 'capa', 'Steam'); por(b + 'logo.png', 'logo', 'Steam'); por(b + 'header.jpg', 'capa', 'Steam'); por(b + 'capsule_616x353.jpg', 'capa', 'Steam'); por(b + 'library_hero.jpg', 'tela', 'Steam');
+  }
+  // App Store: o ícone dos jogos que também saíram no celular
+  for (const x of ((val(ap) || {}).results || [])) {
+    if (!temNome(x.trackName) || !/game/i.test(String(x.primaryGenreName || '') + ' ' + (x.genres || []).join(' '))) continue;
+    por(String(x.artworkUrl512 || x.artworkUrl100 || ''), 'icone', 'App Store');
+  }
+  const tipoDe = (titulo, ii) => (/logo|wordmark/i.test(titulo) || ii.mime === 'image/svg+xml' ? 'logo' : /\bicon\b|ícone/i.test(titulo) ? 'icone' : /cover|box|capa|packag/i.test(titulo) || (ii.height > ii.width * 1.1) ? 'capa' : 'tela');
   const FOTO = /cosplay|comics|otakon|pax\b|convention|expo\b|festival|conference|\b(19|20)\d\d[ _-]\d|portrait|interview|_\d{4}_|\(cropped\)|rotated|brightened|statue|museum|merch|figure|plush|award|gdc\b|\bteam\b/i;
   const lerPaginas = (d, origem, filtrar) => {
     for (const pg of ((d || {}).query || {}).pages || []) {
@@ -215,20 +270,19 @@ export async function imagensDoJogo(q) {
       const titulo = String(pg.title || '').replace(/^File:/, '');
       if (!/^image\/(png|jpeg|svg\+xml|webp|gif)$/.test(ii.mime || '')) continue;
       if (/\b(logo|icon)\b.*\b(wiki\w*|commons|ooui|oojs)\b|^(wiki|commons|ooui|oojs|edit|symbol|flag|cscr|wpvg|question|padlock|portal|nuvola|crystal)/i.test(titulo)) continue; // ícones do próprio site
-      if ((ii.width || 0) < 100 || (ii.height || 0) < 60) continue;
+      if ((ii.width || 0) < 64 || (ii.height || 0) < 40) continue;
       if (FOTO.test(titulo) || !(temNome(titulo) || principal.has(titulo))) continue; // fotos de pessoas, eventos e cosplay não são do jogo
-      const k = tipoDe(titulo, ii); if (filtrar && !(k === 'logo' || /cover|box ?art|boxart/i.test(titulo))) continue; // do Commons, só logo e capa com esse nome no arquivo
+      const k = tipoDe(titulo, ii); if (filtrar && !(k === 'logo' || k === 'icone' || ii.mime !== 'image/jpeg' || /cover|box ?art|boxart|title|screen/i.test(titulo))) continue; // do Commons: fotos (jpg) só se forem logo, ícone, capa ou tela; png e desenhos com o nome do jogo entram
       if (/\b(porn\w*|nude|nsfw|hentai|sex\w*|erotic\w*)\b/i.test(titulo)) continue;
-      por(String(ii.thumburl || ii.url || '').replace(/\?.*$/, ''), k, origem);
+      por(limpa(ii.thumburl || ii.url), k, origem);
     }
   };
-  let principal = new Set(); // a imagem do quadro do artigo (a capa), mesmo que o nome do arquivo não tenha o nome do jogo
-  try { const d = await pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=pageimages&piprop=name&titles=' + encodeURIComponent(q + '|' + q + ' (video game)'), { json: true, ms: 3000, init: wk }); principal = new Set((((d || {}).query || {}).pages || []).map((p) => String(p.pageimage || '').replace(/_/g, ' ')).filter(Boolean)); } catch (e) { /* sem */ }
   lerPaginas(val(art), 'Wikipédia', false);
+  lerPaginas(val(coml), 'Wikimedia Commons', true);
   lerPaginas(val(com), 'Wikimedia Commons', true);
   return out;
 }
-export async function buscar(tipo, q) {
+async function buscarBase(tipo, q) {
   q = String(q || '').trim().slice(0, 100); if (q.length < 2) return [];
   if (tipo === 'f' || tipo === 's') {
     const d = await pegar('https://v3.sg.media-imdb.com/suggestion/x/' + encodeURIComponent(q.toLowerCase()) + '.json', { json: true });
@@ -241,27 +295,29 @@ export async function buscar(tipo, q) {
     // jogo, com a capa e o ano); os da Steam juntam a capa em pé da biblioteca e a nota do Metacritic. Os que só estão na Steam vêm depois
     const norm = (s) => String(s || '').toLowerCase().replace(/\(.*?\)/g, '').replace(/[^a-z0-9]+/g, '');
     const [wk, st] = await Promise.allSettled([
-      pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrlimit=12&prop=pageimages|description&piprop=thumbnail&pithumbsize=500&pilicense=any&gsrsearch='
-        + encodeURIComponent(q + ' hastemplate:"Infobox video game"'), { json: true, init: { headers: { 'User-Agent': 'AeroStream/1.0 (games search)' } } }),
+      pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrlimit=12&prop=pageimages|description|pageprops&ppprop=wikibase_item&piprop=thumbnail&pithumbsize=500&pilicense=any&gsrsearch='
+        + encodeURIComponent(q + ' hastemplate:"Infobox video game"'), { json: true, init: WK }),
       pegar('https://store.steampowered.com/api/storesearch/?cc=us&l=en&term=' + encodeURIComponent(q), { json: true }),
     ]);
     const steam = ((st.status === 'fulfilled' && st.value && st.value.items) || []).filter((x) => x.type === 'app' && Number.isInteger(x.id))
       .map((x) => ({ n: norm(x.name), t: corta(x.name, 100), m: x.metascore ? 'Metacritic ' + x.metascore : '', c: 'https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/' + x.id + '/library_600x900.jpg', u: 'https://store.steampowered.com/app/' + x.id + '/' }));
     const usados = new Set(), lista = [];
     const paginas = ((wk.status === 'fulfilled' && wk.value && wk.value.query && wk.value.query.pages) || []).sort((a, b) => a.index - b.index);
+    let wd = new Map(); try { wd = await dadosWikidata(paginas.map((p) => (p.pageprops || {}).wikibase_item || '')); } catch (e) { /* sem os consoles */ }
     for (const p of paginas) {
       const titulo = String(p.title || ''); if (!titulo) continue;
       const s = steam.find((x) => !usados.has(x) && x.n === norm(titulo)); if (s) usados.add(s);
       const ano = (String(p.description || '').match(/\b(19|20)\d\d\b/) || [''])[0];
+      const cons = consolesTxt((wd.get((p.pageprops || {}).wikibase_item) || {}).p);
       const wcapa = capaOk(String((p.thumbnail && p.thumbnail.source) || '').replace(/\?.*$/, ''));
-      lista.push({ t: corta(titulo.replace(/ \((\d{4} )?video game\)$/, ''), 100), a: [ano, s && s.m].filter(Boolean).join(' · ') || corta(p.description, 60),
+      lista.push({ t: corta(titulo.replace(/ \((\d{4} )?video game\)$/, ''), 100), a: [ano, cons, s && s.m].filter(Boolean).join(' · ') || corta(p.description, 60),
         c: (s && s.c) || wcapa, u: s ? s.u : 'https://en.wikipedia.org/wiki/' + encodeURIComponent(titulo.replace(/ /g, '_')) });
     }
     for (const s of steam) if (!usados.has(s)) lista.push({ t: s.t, a: s.m, c: s.c, u: s.u });
     return lista.slice(0, 12);
   }
-  if (tipo === 'jgi') { try { return await guardado('jgi1:' + encodeURIComponent(q.toLowerCase()), 21600, () => imagensDoJogo(q)); } catch (e) { return imagensDoJogo(q); } }
-  if (tipo === 'jg') { try { return await guardado('jg2:' + encodeURIComponent(q.toLowerCase()), 21600, () => buscarJogoAtividade(q)); } catch (e) { return buscarJogoAtividade(q); } }
+  if (tipo === 'jgi') { try { return await guardado('jgi3:' + encodeURIComponent(q.toLowerCase()), 21600, () => imagensDoJogo(q)); } catch (e) { return imagensDoJogo(q); } }
+  if (tipo === 'jg') { try { return await guardado('jg3:' + encodeURIComponent(q.toLowerCase()), 21600, () => buscarJogoAtividade(q)); } catch (e) { return buscarJogoAtividade(q); } }
   if (tipo === 'a') {
     // (0.8.7) AniList primeiro; se ele não responder (ou bloquear o servidor), o Kitsu
     try {
@@ -276,12 +332,26 @@ export async function buscar(tipo, q) {
   }
   if (tipo === 'g') {
     // (1.0.3) mangás: AniList (mangá, one-shot e novel), e o Kitsu se ele não responder
-    try {
-      const d = await pegar('https://graphql.anilist.co', { json: true, init: { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ query: 'query($q:String){Page(perPage:10){media(search:$q,type:MANGA,isAdult:false){title{romaji english} startDate{year} format staff(perPage:1){nodes{name{full}}} coverImage{large} siteUrl}}}', variables: { q } }) } });
-      const l = ((((d || {}).data || {}).Page || {}).media || []).map((x) => ({ t: corta(x.title.english || x.title.romaji, 100), a: [x.startDate && x.startDate.year, corta(((((x.staff || {}).nodes || [])[0] || {}).name || {}).full, 40)].filter(Boolean).join(' · '), c: capaOk(x.coverImage && x.coverImage.large), u: String(x.siteUrl || '').slice(0, 200) }));
-      if (l.length) return l;
-    } catch (_) { /* tenta o Kitsu */ }
+    // (1.0.13) e o MangaDex junto (os mais nichados, manhwas e one-shots que o AniList não tem), sem repetir o mesmo título
+    const [al, md] = await Promise.allSettled([
+      pegar('https://graphql.anilist.co', { json: true, init: { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query: 'query($q:String){Page(perPage:10){media(search:$q,type:MANGA,isAdult:false){title{romaji english} startDate{year} format staff(perPage:1){nodes{name{full}}} coverImage{large} siteUrl}}}', variables: { q } }) } }),
+      pegar('https://api.mangadex.org/manga?limit=10&title=' + encodeURIComponent(q) + '&includes%5B%5D=cover_art&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&order%5Brelevance%5D=desc', { json: true, ms: 4500, init: { headers: { 'User-Agent': UA_WIKI } } }),
+    ]);
+    const l = [], vistos = new Set();
+    const por = (x, nomes) => { const ks = nomes.map(normJ).filter(Boolean); if (!x.t || ks.some((k) => vistos.has(k))) return; ks.forEach((k) => vistos.add(k)); l.push(x); };
+    if (al.status === 'fulfilled') for (const x of ((((al.value || {}).data || {}).Page || {}).media || [])) {
+      por({ t: corta(x.title.english || x.title.romaji, 100), a: [x.startDate && x.startDate.year, corta(((((x.staff || {}).nodes || [])[0] || {}).name || {}).full, 40)].filter(Boolean).join(' · '), c: capaOk(x.coverImage && x.coverImage.large), u: String(x.siteUrl || '').slice(0, 200) }, [x.title.english, x.title.romaji]);
+    }
+    if (md.status === 'fulfilled') for (const x of ((md.value || {}).data || [])) {
+      if (!/^[0-9a-f-]{36}$/.test(String(x.id))) continue;
+      const at = x.attributes || {}, ti = at.title || {}, alt = (at.altTitles || []).map((o) => o.en).filter(Boolean);
+      const nome = ti.en || alt[0] || ti['ja-ro'] || Object.values(ti)[0]; if (!nome) continue;
+      const cp = ((x.relationships || []).find((r) => r.type === 'cover_art') || {}).attributes, arq = cp && /^[\w-]{8,64}\.(jpg|jpeg|png|webp)$/i.test(cp.fileName || '') ? cp.fileName : '';
+      const tipoM = { ko: 'Manhwa', zh: 'Manhua', 'zh-hk': 'Manhua' }[at.originalLanguage] || '';
+      por({ t: corta(nome, 100), a: [at.year, tipoM].filter(Boolean).join(' · '), c: arq ? capaOk('https://uploads.mangadex.org/covers/' + x.id + '/' + arq + '.256.jpg') : '', u: 'https://mangadex.org/title/' + x.id }, [nome, ti['ja-ro'], ...alt]);
+    }
+    if (l.length) { const n = (x) => parecido(q, x.t) + (x.c ? 5 : 0); return l.map((x, i) => [x, n(x) - i * 0.5]).sort((a, b) => b[1] - a[1]).slice(0, 14).map(([x]) => x); }
     const k = await pegar('https://kitsu.io/api/edge/manga?page%5Blimit%5D=10&filter%5Btext%5D=' + encodeURIComponent(q), { json: true, init: { headers: { Accept: 'application/vnd.api+json' } } });
     return ((k && k.data) || []).filter((x) => x && x.attributes && /^\d+$/.test(String(x.id))).map((x) => { const a = x.attributes, ti = a.titles || {};
       return { t: corta(ti.en || a.canonicalTitle || ti.en_jp, 100), a: [String(a.startDate || '').slice(0, 4), String(a.subtype || '').toUpperCase()].filter(Boolean).join(' · '), c: capaOk(String((a.posterImage && (a.posterImage.medium || a.posterImage.small)) || '')), u: 'https://kitsu.app/manga/' + x.id }; });
@@ -290,17 +360,18 @@ export async function buscar(tipo, q) {
     // (1.0.3) HQs: as séries e revistas da Wikipédia (artigos com a ficha de quadrinho, com capa) e os encadernados do Google Livros
     const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\(.*?\)/g, '').replace(/[^a-z0-9]+/g, '');
     const wiki = (busca, n) => pegar('https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&generator=search&gsrlimit=' + n + '&prop=pageimages|description&piprop=thumbnail&pithumbsize=500&pilicense=any&gsrsearch='
-      + encodeURIComponent(busca), { json: true, init: { headers: { 'User-Agent': 'AeroStream/1.0 (comics search)' } } });
-    const [wd, wk, gb] = await Promise.allSettled([
-      wiki(q + ' comic', 6), // a obra com o nome exato (Watchmen, Sandman): a ficha dela nem sempre é a de "série"
-      wiki(q + ' hastemplate:"Infobox comic book title"', 8),
+      + encodeURIComponent(busca), { json: true, init: { headers: { 'User-Agent': UA_WIKI } } });
+    const [wd, wk, gb, arco] = await Promise.allSettled([
+      wiki(q + ' comic', 8), // a obra com o nome exato (Watchmen, Sandman): a ficha dela nem sempre é a de "série"
+      wiki(q + ' hastemplate:"Infobox comic book title"', 10),
       pegar('https://www.googleapis.com/books/v1/volumes?maxResults=10&printType=books&q=' + encodeURIComponent(q + ' subject:comics'), { json: true }),
+      wiki(q + ' hastemplate:"Infobox comics story arc"', 6), // (1.0.13) os arcos e sagas (Blackest Night, Guerra Civil, Knightfall)
     ]);
     const lista = [], vistos = new Set();
     const por = (x) => { const k = norm(x.t); if (!x.t || vistos.has(k)) return; vistos.add(k); lista.push(x); };
     const paginas = (r) => ((r.status === 'fulfilled' && r.value && r.value.query && r.value.query.pages) || []).sort((a, b) => a.index - b.index);
     const ehHq = (p) => /comic|graphic novel|manga|manhwa|bande dessin|fumetti|quadrinh|cartoon|strip|limited series/i.test(String(p.description || ''));
-    for (const p of [...paginas(wd).filter(ehHq), ...paginas(wk)]) {
+    for (const p of [...paginas(arco), ...paginas(wd).filter(ehHq), ...paginas(wk)]) {
       const titulo = String(p.title || ''); if (!titulo) continue;
       por({ t: corta(titulo.replace(/ \((comics?|comic book|magazine)\)$/i, ''), 100), a: corta(p.description, 60), c: capaOk(String((p.thumbnail && p.thumbnail.source) || '').replace(/\?.*$/, '')), u: 'https://en.wikipedia.org/wiki/' + encodeURIComponent(titulo.replace(/ /g, '_')) });
     }
@@ -309,14 +380,17 @@ export async function buscar(tipo, q) {
       const cp = String((v.imageLinks && (v.imageLinks.thumbnail || v.imageLinks.smallThumbnail)) || '').replace(/^http:/, 'https:').replace(/&edge=curl/, '');
       por({ t: corta(v.title + (v.subtitle ? ': ' + v.subtitle : ''), 100), a: [String(v.publishedDate || '').slice(0, 4), corta((v.authors || []).slice(0, 2).join(', '), 60)].filter(Boolean).join(' · '), c: capaOk(cp), u: 'https://books.google.com/books?id=' + x.id });
     }
-    return lista.sort((a, b) => (b.c ? 1 : 0) - (a.c ? 1 : 0)).slice(0, 12);
+    // (1.0.13) o que tem o nome procurado vem primeiro; personagens, equipes e lugares (que só aparecem na saga) vão para o fim
+    const notaH = (x) => parecido(q, x.t) + (x.c ? 8 : 0) - (/fictional|character|organization|supervillain|superhero|team|species|planet|weapon|topics referred/i.test(x.a) && normJ(x.t) !== normJ(q) ? 35 : 0);
+    for (const x of lista) x.n = notaH(x);
+    return lista.sort((a, b) => b.n - a.n).slice(0, 14).map(({ n, ...x }) => x);
   }
   if (tipo === 'b') {
     // (0.9.0) livros: a Open Library (até os mais nichados, de qualquer língua) e o Google Books juntos, sem repetir o mesmo livro
     const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '');
     const isbn = q.replace(/[-\s]/g, ''), ehIsbn = /^(97[89])?\d{9}[\dx]$/i.test(isbn);
     const [ol, gb] = await Promise.allSettled([
-      pegar('https://openlibrary.org/search.json?limit=10&fields=key,title,author_name,first_publish_year,cover_i&' + (ehIsbn ? 'isbn=' + isbn : 'q=' + encodeURIComponent(q)), { json: true, init: { headers: { 'User-Agent': 'AeroStream/1.0 (books search)' } } }),
+      pegar('https://openlibrary.org/search.json?limit=10&fields=key,title,author_name,first_publish_year,cover_i&' + (ehIsbn ? 'isbn=' + isbn : 'q=' + encodeURIComponent(q)), { json: true, init: { headers: { 'User-Agent': UA_WIKI } } }),
       pegar('https://www.googleapis.com/books/v1/volumes?maxResults=10&printType=books&q=' + encodeURIComponent(ehIsbn ? 'isbn:' + isbn : q), { json: true }),
     ]);
     const lista = [], vistos = new Set();
@@ -345,6 +419,69 @@ export async function buscar(tipo, q) {
     return [...lista.slice(0, 6), ...yt.map((v) => ({ t: v.t, a: v.a, c: 'https://i.ytimg.com/vi/' + v.v + '/mqdefault.jpg', u: 'https://music.youtube.com/watch?v=' + v.v, f: 'youtube', v: v.v }))];
   }
   return [];
+}
+
+// (1.0.13) TUDO pesquisável: o Wikidata (um catálogo de quase tudo que existe, em todas as línguas) entra junto com as fontes de cada
+// categoria, com o que elas não acharam: jogos só do Japão, HQs, filmes e séries pequenos. A capa vem do artigo da Wikipédia (inglês ou japonês)
+const CLASSE = { j: /video ?game/i, jg: /video ?game/i, f: /\b(film|movie|documentary)\b/i, s: /\b(series|television|tv program|sitcom|miniseries|soap opera|web series|telenovela)\b/i, a: /\banime\b/i,
+  g: /\b(manga|manhwa|manhua|webtoon|webcomic|light novel)\b/i, h: /\b(comic|comics|graphic novel|crossover|story ?arc|bande dessin|fumetti|webcomic|manga)\b/i, b: /\b(novel|book|novella|short story|poetry collection|non-fiction|memoir|essay)\b/i };
+export async function obrasWikidata(tipo, q, n = 12) {
+  const re = CLASSE[tipo]; if (!re) return [];
+  const r = await pegar('https://www.wikidata.org/w/api.php?action=wbsearchentities&format=json&type=item&limit=30&language=en&uselang=en&search=' + encodeURIComponent(q), { json: true, ms: 4000, init: WK });
+  const ids = (((r || {}).search) || []).filter((x) => re.test(String(x.description || '')) && !/\b(character|soundtrack|song|single|episode|season|award|company|person|family name)\b/i.test(String(x.description || ''))).map((x) => x.id).filter((x) => /^Q\d{1,12}$/.test(x)).slice(0, n);
+  if (!ids.length) return [];
+  const [ent, wdj] = await Promise.allSettled([
+    pegar('https://www.wikidata.org/w/api.php?action=wbgetentities&format=json&props=claims|sitelinks|labels|descriptions&languages=en|pt|mul|ja&sitefilter=enwiki|jawiki|ptwiki&ids=' + ids.join('|'), { json: true, ms: 4500, init: WK }),
+    tipo === 'j' || tipo === 'jg' ? dadosWikidata(ids) : null,
+  ]);
+  const E = ((ent.status === 'fulfilled' && ent.value) || {}).entities || {}, plats = (wdj.status === 'fulfilled' && wdj.value) || new Map();
+  const itens = [];
+  for (const id of ids) {
+    const e = E[id]; if (!e) continue;
+    const lb = e.labels || {}, ds = e.descriptions || {}, sl = e.sitelinks || {};
+    const t = (lb.en || lb.pt || lb.mul || lb.ja || {}).value; if (!t) continue;
+    const quando = (((((e.claims || {}).P577 || (e.claims || {}).P580 || [])[0] || {}).mainsnak || {}).datavalue || {}).value;
+    const ano = quando && /^[+]\d{4}/.test(quando.time || '') ? quando.time.slice(1, 5) : '';
+    const cons = consolesTxt((plats.get(id) || {}).p);
+    itens.push({ id, t: corta(t, 100), a: [ano, cons].filter(Boolean).join(' · ') || corta((ds.en || ds.pt || {}).value, 60), en: (sl.enwiki || {}).title, ja: (sl.jawiki || {}).title, pt: (sl.ptwiki || {}).title });
+  }
+  // as capas: o quadro do artigo em inglês; sem ele, o do japonês ou do português
+  const capas = new Map();
+  await Promise.allSettled([['en', 'en'], ['ja', 'ja'], ['pt', 'pt']].map(async ([k, w]) => {
+    const ts = itens.filter((x) => x[k] && !(k !== 'en' && x.en)).map((x) => x[k]).slice(0, 20); if (!ts.length) return;
+    const d = await pegar('https://' + w + '.wikipedia.org/w/api.php?action=query&format=json&formatversion=2&redirects=1&prop=pageimages&piprop=thumbnail&pithumbsize=500&pilicense=any&titles=' + encodeURIComponent(ts.join('|')), { json: true, ms: 4000, init: WK });
+    const nor = new Map((((d || {}).query || {}).normalized || []).map((x) => [x.to, x.from])), red = new Map((((d || {}).query || {}).redirects || []).map((x) => [x.to, x.from]));
+    for (const pg of ((d || {}).query || {}).pages || []) { const src = capaOk(String((pg.thumbnail && pg.thumbnail.source) || '').replace(/\?.*$/, '')); if (!src) continue; let t = pg.title; t = red.get(t) || t; t = nor.get(t) || t; capas.set(k + ':' + t, src); }
+  }));
+  return itens.map((x) => ({ t: x.t, a: x.a, c: (x.en && capas.get('en:' + x.en)) || (x.ja && capas.get('ja:' + x.ja)) || (x.pt && capas.get('pt:' + x.pt)) || '',
+    u: x.en ? 'https://en.wikipedia.org/wiki/' + encodeURIComponent(x.en.replace(/ /g, '_')) : 'https://www.wikidata.org/wiki/' + x.id, ...(tipo === 'jg' ? { i: '', f: 'wiki' } : {}) }));
+}
+// (1.0.13) músicas e álbuns também da Apple Music (o catálogo do iTunes), junto com o Deezer
+async function apple(tipo, q) {
+  const d = await pegar('https://itunes.apple.com/search?media=music&limit=8&entity=' + (tipo === 'l' ? 'album' : 'song') + '&term=' + encodeURIComponent(q), { json: true, ms: 4000 });
+  return ((d && d.results) || []).map((x) => {
+    const u = String((tipo === 'l' ? x.collectionViewUrl : x.trackViewUrl) || '').replace(/[?&]uo=\d+/, '').replace(/\?$/, '');
+    return { t: corta(tipo === 'l' ? x.collectionName : x.trackName, 100), a: corta(x.artistName, 60), c: capaOk(String(x.artworkUrl100 || '').replace(/100x100bb/, '300x300bb')), u: /^https:\/\/music\.apple\.com\/[a-z]{2}\/(album|song)\/[^\s#]{1,150}$/.test(u) ? u : '', f: 'apple' };
+  }).filter((x) => x.t && x.u);
+}
+export async function buscar(tipo, q) {
+  q = String(q || '').trim().slice(0, 100); if (q.length < 2) return [];
+  if (!CLASSE[tipo] && tipo !== 'm' && tipo !== 'l') return buscarBase(tipo, q);
+  const fazer = async () => {
+    const extra = CLASSE[tipo] ? obrasWikidata(tipo, q) : apple(tipo, q);
+    const [b, w] = await Promise.allSettled([buscarBase(tipo, q), extra]);
+    const l = b.status === 'fulfilled' ? b.value : [], w2 = w.status === 'fulfilled' ? w.value : [];
+    if (b.status === 'rejected' && !w2.length) throw b.reason;
+    const chave = (x) => normJ(x.t) + '|' + ((String(x.a || '').match(/\b(19|20)\d\d\b/) || [''])[0]) + (tipo === 'm' || tipo === 'l' ? '|' + normJ(x.a) : '');
+    const so = (x) => normJ(x.t) + (tipo === 'm' || tipo === 'l' ? '|' + normJ(x.a) : '');
+    const ano = (x) => +((String(x.a || '').match(/\b(19|20)\d\d\b/) || [0])[0]);
+    const anos = new Map(); for (const x of l) { const k = so(x); if (!anos.has(k)) anos.set(k, []); anos.get(k).push(ano(x)); }
+    // do Wikidata, só o que as fontes da categoria não trouxeram (o mesmo nome sem ano, ou com um ano de diferença, conta como repetido)
+    const novos = w2.filter((x) => { const v = anos.get(so(x)); if (!v) return true; const y = ano(x); return !!y && v.every((z) => z && Math.abs(z - y) > 1); });
+    const max = tipo === 'jg' ? 18 : 20;
+    return [...l, ...novos].slice(0, max);
+  };
+  try { return await guardado('b13:' + tipo + ':' + encodeURIComponent(q.toLowerCase()), 21600, fazer); } catch (e) { return fazer(); }
 }
 
 // ---------- YouTube: busca de vídeos (a página pública de resultados) ----------

@@ -175,6 +175,12 @@ export class Push {
     const em = Number.isFinite(b.em) ? b.em : Date.now();
     if (em < (ap.foraEm || 0)) return resposta({ ok: true }); // chegou depois de um aviso mais novo deste aparelho
     ap.fora = b.sim === true ? Date.now() : 0; ap.foraEm = em; await this.st.put(k, ap);
+    // (1.0.12) saiu do app (ou bloqueou a tela) com uma chamada ainda tocando: o celular passa a tocar, com a tela de chamada
+    if (ap.fora && ap.f) {
+      const agora = Date.now(), pcf = (await this.st.get('pcf:' + ap.c)) || {};
+      const tocando = ((await this.st.get('pn:' + ap.c)) || []).some((x) => x.ch && agora - x.t < VIDA_CHAMADA - 3000 && !(pcf[x.cid] >= x.t));
+      if (tocando) { const p = this.fcmTocar(ap.c, k, ap, 'n'); try { this.hub.ctx.waitUntil(p); } catch (_) { await p; } }
+    }
     return resposta({ ok: true });
   }
 
@@ -222,7 +228,9 @@ export class Push {
     pcf[cid] = agora;
     await this.st.put({ ['pn:' + contaId]: av.filter((x) => !(x.ch && x.cid === cid)), ['pcf:' + contaId]: pcf });
     const envios = [];
-    for (const k of (await this.st.get('pd:' + contaId)) || []) { const ap = await this.st.get(k); if (ap && ap.f) envios.push(this.fcmTocar(contaId, k, ap, 'n')); }
+    // (1.0.12) sem prioridade alta: este toque não mostra nada na tela, e o Google passa a ATRASAR os toques urgentes de quem manda muitos
+    // assim (as chamadas chegavam meio minuto depois, quando já tinham acabado). Quem está tocando está com a tela acesa e recebe na hora
+    for (const k of (await this.st.get('pd:' + contaId)) || []) { const ap = await this.st.get(k); if (ap && ap.f) envios.push(this.fcmTocar(contaId, k, ap, 'l')); }
     if (envios.length) { const p = Promise.all(envios); try { this.hub.ctx.waitUntil(p); } catch (_) { await p; } }
   }
 
@@ -236,10 +244,11 @@ export class Push {
     for (const k of l) {
       const ap = await this.st.get(k); if (!ap) continue;
       const ss = await this.st.get(ap.s); if (!ss) continue;
-      if (ss.sid && naTela.has(ss.sid) && !ap.fora) { if ((ap.desde || 0) <= agora) { ap.desde = agora + 1; await this.st.put(k, ap); } continue; } // já viu dentro do app
+      if (ss.sid && naTela.has(ss.sid) && !ap.fora) { if (!item.ch && (ap.desde || 0) <= agora) { ap.desde = agora + 1; await this.st.put(k, ap); } continue; } // já viu dentro do app
       longe.push([k, ap]);
     }
-    if (!longe.length) return;
+    // (1.0.12) a chamada fica guardada mesmo com o app aberto: se a pessoa sair dele enquanto ainda toca, o celular toca (ver fundo())
+    if (!longe.length && !item.ch) return;
     const av = ((await this.st.get('pn:' + contaId)) || []).filter((x) => agora - x.t < VIDA_AVISO);
     av.push({ ...item, t: agora });
     await this.st.put('pn:' + contaId, av.slice(-MAX_AVISOS));

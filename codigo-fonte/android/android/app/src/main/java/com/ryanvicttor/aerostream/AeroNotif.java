@@ -330,10 +330,47 @@ public class AeroNotif extends Plugin {
     public void permitir(PluginCall call) {
         if (!pode() && getActivity() != null && Build.VERSION.SDK_INT >= 33) {
             ActivityCompat.requestPermissions(getActivity(), new String[] { Manifest.permission.POST_NOTIFICATIONS }, 7061);
+        } else if (pode() && getActivity() != null && Build.VERSION.SDK_INT >= 23) {
+            // (1.0.13) uma vez só (depois das notificações): o Android pergunta se o Aero pode ficar fora da economia de bateria, como os apps
+            // de chamada. Com a economia, as ligações chegavam vários segundos atrasadas e o celular não conseguia tocar com o app no fundo
+            try {
+                PowerManager pm = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+                android.content.SharedPreferences sp = getContext().getSharedPreferences("aero-app", Context.MODE_PRIVATE);
+                String pkg = getContext().getPackageName();
+                if (pm != null && !pm.isIgnoringBatteryOptimizations(pkg) && !sp.getBoolean("bateria", false)) {
+                    sp.edit().putBoolean("bateria", true).apply();
+                    getActivity().startActivity(new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + pkg)));
+                }
+            } catch (Exception e) { /* ok */ }
         }
         JSObject r = new JSObject();
         r.put("ok", pode());
         call.resolve(r);
+    }
+
+    // (1.0.13) a ligação chegou pela conexão do app, com ele no fundo: a tela de chamada toca na hora, sem esperar o push do Google
+    @PluginMethod
+    public void tocarChamada(PluginCall call) {
+        try {
+            String cid = call.getString("cid", "");
+            if (cid == null || cid.isEmpty()) { call.reject("inválido"); return; }
+            org.json.JSONObject x = new org.json.JSONObject();
+            x.put("cid", cid);
+            x.put("de", call.getString("de", "Aero"));
+            x.put("cod", call.getString("cod", ""));
+            Object av = call.getData().opt("av");
+            x.put("av", av == null ? "" : String.valueOf(av));
+            x.put("g", call.getString("g", ""));
+            x.put("ch", call.getString("ch", "a"));
+            AeroToqueServico.tocar(getContext(), x);
+        } catch (Exception e) { /* o push do Google toca depois */ }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void pararChamada(PluginCall call) {
+        AeroToqueServico.parar(getContext(), call.getString("cid", ""));
+        call.resolve();
     }
 
     @PluginMethod

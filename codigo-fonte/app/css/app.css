@@ -1067,6 +1067,23 @@ input[type=range].ajustando::-webkit-slider-thumb { transform: scale(1.35); }
   .cham-janela .btn.perigo.cham-fim { width: 56px; } .cham-sinal, .cham-barra .cham-grupo:first-child > .btn:nth-child(2) { display: none; }
   .cham-janela.modo-pip, .cham-janela.modo-mini { right: 10px !important; left: auto !important; top: auto !important; bottom: 86px !important; }
 }
+/* (1.0.13) chamada no celular: quem está grande ocupa o espaço todo e não se repete na fileira; a pessoa da chamada a dois aparece maior */
+@media (max-width: 680px) {
+  .cham-janela.modo-max.com-palco .cham-palco { flex: 1 1 0; max-height: none; }
+  .cham-janela.modo-max.com-palco .cham-pessoas .cham-tile.no-palco { display: none !important; }
+  .cham-janela.modo-max.com-palco .cham-pessoas { justify-content: safe center; }
+  .cham-janela.modo-max[data-pessoas="1"]:not(.com-palco) .cham-tile:is(:not(.eu), .juntos-eu) { flex-basis: 88% !important; max-width: min(380px, 42vh) !important; }
+}
+@media (hover: none) { .cham-palco-ctl { opacity: 1; } }
+/* (1.0.13) celular deitado: você vai para o canto, por cima, e a outra pessoa usa a altura toda */
+@media (max-height: 500px) and (orientation: landscape) {
+  .cham-janela.modo-max:not(.com-palco):not(.juntos) .cham-horizonte { display: none; }
+  .cham-janela.modo-max:not(.com-palco):not(.juntos) > .cham-tile.eu { position: absolute; right: 16px; bottom: 76px; width: 132px; z-index: 3; }
+  .cham-janela.modo-max { gap: 8px; padding-top: 8px; padding-bottom: 10px; }
+  .cham-janela.modo-max:not(.com-palco) .cham-tile:is(:not(.eu), .juntos-eu) { max-width: calc((100vh - 160px) * 4 / 3) !important; }
+  .cham-janela.modo-max[data-pessoas="1"]:not(.com-palco) .cham-tile:is(:not(.eu), .juntos-eu) { max-width: calc(100vh - 160px) !important; }
+  .cham-janela.modo-max:is([data-pessoas="4"], [data-pessoas="5"], [data-pessoas="6"], [data-pessoas="7"], [data-pessoas="8"], [data-pessoas="9"]):not(.com-palco) .cham-tile:is(:not(.eu), .juntos-eu) { max-width: calc((50vh - 100px) * 4 / 3) !important; }
+} /* sem mouse, o X para voltar fica sempre à mostra */
 [data-anim=reduzida] .cham-toque, [data-anim=reduzida] .cham-janela { animation: esmaecer .26s ease both; } [data-anim=reduzida] .cham-ceu i { animation: none; display: none; }
 @keyframes aparecer { from { opacity: 0; } }
 /* ---------- perfil ---------- */

@@ -235,7 +235,14 @@
       await new Promise((ok) => setTimeout(ok, 250));
     }
   };
-  function fecharTocando() { pararToque(); if (tocando && tocando.vib) { clearInterval(tocando.vib); try { navigator.vibrate(0); } catch (_) { /* ok */ } } if (tocando) { const e = tocando.el; tocando = null; e.classList.add('saindo'); setTimeout(() => e.remove(), A.aer && A.aer.tempoSaidaLigacao ? A.aer.tempoSaidaLigacao() : 380); A.evt.emit('talk:cham', { cid: e.dataset.cid }); } }
+  // (1.0.13) com o app do celular no fundo, a ligação que chegou pela conexão dele já abre a tela de chamada do celular (antes esperava o push
+  // do Google, que chegava vários segundos depois); o push que chega depois não toca de novo
+  function tocarNoCelular(e) {
+    const N = nativoToque(); if (!N || !tocando || tocando.id !== e.id) return;
+    tocando.nat = true;
+    Promise.resolve(N.tocarChamada({ cid: e.cid, de: (e.de && e.de.nome) || 'Aero', cod: (e.de && e.de.codigo) || '', av: (e.de && e.de.av) || 0, g: e.grupo || '', ch: e.video ? 'v' : 'a' })).catch(() => {});
+  }
+  function fecharTocando() { if (tocando && tocando.nat) { const N = nativoToque(); if (N) Promise.resolve(N.pararChamada({ cid: tocando.cid })).catch(() => {}); } pararToque(); if (tocando && tocando.vib) { clearInterval(tocando.vib); try { navigator.vibrate(0); } catch (_) { /* ok */ } } if (tocando) { const e = tocando.el; tocando = null; e.classList.add('saindo'); setTimeout(() => e.remove(), A.aer && A.aer.tempoSaidaLigacao ? A.aer.tempoSaidaLigacao() : 380); A.evt.emit('talk:cham', { cid: e.dataset.cid }); } }
   // (0.5.9-6) com a conversa da chamada aberta, atender/recusar aparecem na faixa da chamada do chat e o cartão do meio some (ele ficava por
   // cima dos botões da faixa)
   CH.tocandoEm = (cid) => (tocando && tocando.cid === cid ? { video: tocando.ev.video, de: tocando.ev.de } : null);
@@ -271,7 +278,8 @@
     const clV = A.extras ? A.extras.extrasDe(e.de.codigo).clV : 0;
     if (clV) { el.classList.add('com-cartao'); el.prepend(h('div', { class: 'cham-toque-cartao', 'aria-hidden': 'true', estilo: { 'background-image': `url("${A.extras.urlLigacao(e.de.codigo, clV)}")` } })); }
     if (A.aer && A.aer.vestirLigacao) A.aer.vestirLigacao(el); // (1.0.0) a tela de ligação da skin (imagens e animação)
-    tocando = { id: e.id, cid: e.cid, el, ev: e, depois: depois ? tocarSom : null };
+    tocando = { id: e.id, cid: e.cid, el, ev: e, depois: depois ? tocarSom : null, quieto, tocarSom };
+    if (depois) tocarNoCelular(e);
     // (1.0.11) no celular, vibra a cada poucos segundos enquanto toca
     if (!quieto && (A.plat.apk || A.plat.celular) && navigator.vibrate) { const vibrar = () => { if (!document.hidden) try { navigator.vibrate([700, 350, 700]); } catch (_) { /* ok */ } }; vibrar(); tocando.vib = setInterval(vibrar, 3200); }
     document.body.append(el);
@@ -283,7 +291,11 @@
     setTimeout(() => { const b = el.querySelector('.btn.ok'); if (b && document.documentElement.dataset.entrada === 'pad') b.focus(); }, 300);
     setTimeout(() => { if (tocando && tocando.id === e.id) fecharTocando(); }, 45000);
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && tocando && tocando.depois) { const f = tocando.depois; tocando.depois = null; f(); } });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && tocando && tocando.depois) { const f = tocando.depois; tocando.depois = null; tocando.nat = false; f(); }
+    // (1.0.13) saiu do app (ou bloqueou a tela) enquanto toca: quem toca passa a ser a tela de chamada do celular, e o som daqui volta junto com o app
+    else if (document.hidden && tocando && !tocando.quieto && !tocando.nat && nativoToque()) { pararToque(); tocando.depois = tocando.tocarSom; tocarNoCelular(tocando.ev); }
+  });
   function recusar(e) { fecharTocando(); A.som.tocar('chamada-fim'); API.req(`conv/${e.cid}/chamada`, { acao: 'recusar', id: e.id }).catch(() => {}); }
   async function atender(e, video) {
     fecharTocando();
@@ -1760,9 +1772,11 @@
     const chaveFoco = ch.foco;
     for (const par of ch.pares.values()) if (par.tile) {
       par.tile.classList.toggle('em-foco', par.chave === chaveFoco);
+      par.tile.classList.toggle('no-palco', !!(p && p.foco && !p.eu && p.tipo !== 'tela' && p.chave === par.chave)); // (1.0.13) no celular, quem está grande não se repete na fileira
       par.tile.classList.toggle('tela-fora', !!(par.tela && temVideo(par.midia.tela)) && !(p && p.tipo === 'tela' && p.chave === par.chave)); // (1.0.0) o "Assistir"
     }
     ui.euTile.classList.toggle('em-foco', chaveFoco === 'eu');
+    ui.euTile.classList.toggle('no-palco', !!(p && p.foco && p.eu && p.tipo !== 'tela'));
     // (0.7.9) outra pessoa em destaque: você aparece na fila com os outros, para dar para voltar para você com um clique
     // (1.0.2) "todo mundo junto": você fica no meio com os outros, sem a linha; só vai para a fila de baixo (com todos) quando alguém está no palco
     const juntos = A.cfg.v.chamJuntos === true && ch.modo === 'max';

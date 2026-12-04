@@ -48,6 +48,9 @@ public class AeroToqueServico extends Service {
     // chamado pelo push (AeroPushJob): começa a tocar. Se o Android não deixar abrir o serviço agora, mostra só o aviso
     static void tocar(Context ctx, JSONObject x) {
         Context c = ctx.getApplicationContext();
+        // (1.0.13) já está tocando esta chamada (o app avisou primeiro e o push do Google chegou depois): não recomeça
+        String cid = x.optString("cid", "");
+        if (!cid.isEmpty() && cid.equals(cidAtual) && atual != null) return;
         dados = x;
         Intent i = new Intent(c, AeroToqueServico.class);
         try {

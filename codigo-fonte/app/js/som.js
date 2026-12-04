@@ -345,6 +345,22 @@
     // Corta na hora o que ainda estiver tocando (inclusive o eco/brilho que sobra); o próximo som volta ao volume normal
     silenciar() { if (!bus) return; try { const t = bus.c.currentTime; bus.mestre.gain.cancelScheduledValues(t); bus.mestre.gain.setValueAtTime(bus.mestre.gain.value, t); bus.mestre.gain.linearRampToValueAtTime(0, t + 0.05); } catch (e) { /* ok */ } },
     volume(v) { A.cfg.v.som.volume = A.limitar(v, 0, 100); A.cfg.salvar(); if (bus) bus.mestre.gain.value = volume(); },
+    // (1.0.11) um ciclo do som num arquivo WAV (base64, mono, 22 kHz): o app do celular toca o toque escolhido na tela de chamada nativa,
+    // mesmo com o Aero fechado e o celular bloqueado
+    async wav(nome, seg) {
+      if (!SONS[nome]) return '';
+      const sr = 22050, n = Math.round(sr * seg), off = new OfflineAudioContext(1, n, sr);
+      SONS[nome](criarBus(off, 1), 0.01);
+      const d = (await off.startRendering()).getChannelData(0);
+      let pico = 0; for (let i = 0; i < n; i++) pico = Math.max(pico, Math.abs(d[i]));
+      const g = pico > 0 ? 0.92 / pico : 1, out = new DataView(new ArrayBuffer(44 + n * 2));
+      const str = (o, t) => { for (let i = 0; i < t.length; i++) out.setUint8(o + i, t.charCodeAt(i)); };
+      str(0, 'RIFF'); out.setUint32(4, 36 + n * 2, true); str(8, 'WAVEfmt '); out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+      out.setUint32(24, sr, true); out.setUint32(28, sr * 2, true); out.setUint16(32, 2, true); out.setUint16(34, 16, true); str(36, 'data'); out.setUint32(40, n * 2, true);
+      for (let i = 0; i < n; i++) out.setInt16(44 + i * 2, Math.max(-32767, Math.min(32767, Math.round(d[i] * g * 32767))), true);
+      const u = new Uint8Array(out.buffer); let bin = ''; for (let i = 0; i < u.length; i += 0x8000) bin += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000));
+      return btoa(bin);
+    },
     // Para testes e diagnóstico: toca o som num buffer e devolve as amostras (sem sair no alto-falante).
     async renderizar(nome, seg = 2, args) {
       const off = new OfflineAudioContext(2, 44100 * seg, 44100);

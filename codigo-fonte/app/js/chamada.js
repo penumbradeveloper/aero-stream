@@ -201,7 +201,41 @@
 
   // ---------- o telefone tocando: um cartão no canto ----------
   let tocando = null; // { id, cid, el }
-  function fecharTocando() { pararToque(); if (tocando) { const e = tocando.el; tocando = null; e.classList.add('saindo'); setTimeout(() => e.remove(), A.aer && A.aer.tempoSaidaLigacao ? A.aer.tempoSaidaLigacao() : 380); A.evt.emit('talk:cham', { cid: e.dataset.cid }); } }
+  // (1.0.11) o app do celular que tem a tela de chamada própria (toca e vibra com o app fechado e o celular bloqueado)
+  const nativoToque = () => { const P = A.plat.apk && window.Capacitor && window.Capacitor.Plugins; return P && P.AeroNotif && P.AeroNotif.guardarToque ? P.AeroNotif : null; };
+  const TOQUES_BASE = { novo: ['chamada-entrada', 3000], marimba: ['chamada-entrada-marimba', 3400], brisa: ['chamada-entrada-brisa', 4000] };
+  // manda ao app do celular o toque escolhido (gerado aqui num arquivo): a tela de chamada toca o mesmo toque com o Aero fechado
+  async function sincronizarToque() {
+    const N = nativoToque(); if (!N) return;
+    try {
+      const X = A.extras, id = X ? X.toqueDe('') : '';
+      let chave, b64, ext = 'wav';
+      if (id === 'proprio') {
+        const d = X.blobToqueProprio ? await X.blobToqueProprio() : null; if (!d) return;
+        chave = 'p:' + d.size + ':' + (d.name || ''); if (chave === localStorage.getItem('aero-toque-nativo')) return;
+        const t = d.type || ''; ext = /wav/.test(t) ? 'wav' : /ogg|opus/.test(t) ? 'ogg' : /mp4|m4a|aac/.test(t) ? 'm4a' : 'mp3';
+        b64 = await new Promise((ok, falha) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1] || ''); r.onerror = falha; r.readAsDataURL(d); });
+      } else {
+        const t = id && X.TOQUES.find((x) => x[0] === id), [nome, ms] = t ? ['toque-x-' + id, t[4]] : TOQUES_BASE[A.cfg.v.toque] || ['chamada-entrada-classico', 3000];
+        chave = nome + ':' + ms; if (chave === localStorage.getItem('aero-toque-nativo')) return;
+        b64 = await A.som.wav(nome, ms / 1000);
+      }
+      if (!b64) return;
+      await N.guardarToque({ b64, ext });
+      localStorage.setItem('aero-toque-nativo', chave);
+    } catch (e) { A.log.aviso('toque do celular', e); }
+  }
+  if (A.plat.apk) { setTimeout(sincronizarToque, 6000); document.addEventListener('visibilitychange', () => { if (document.hidden) sincronizarToque(); }); }
+  // "Atender" na tela de chamada do celular: o app abre e entra na chamada assim que ela aparecer (a lista de conversas chega logo depois)
+  CH.atenderDeFora = async (cid) => {
+    for (let i = 0; i < 48; i++) {
+      if (ch && ch.cid === cid) return;
+      if (tocando && tocando.cid === cid) return atender(tocando.ev, false).catch(() => {});
+      const c = conversa(cid); if (c && c.cham) return CH.entrarNa(c, false);
+      await new Promise((ok) => setTimeout(ok, 250));
+    }
+  };
+  function fecharTocando() { pararToque(); if (tocando && tocando.vib) { clearInterval(tocando.vib); try { navigator.vibrate(0); } catch (_) { /* ok */ } } if (tocando) { const e = tocando.el; tocando = null; e.classList.add('saindo'); setTimeout(() => e.remove(), A.aer && A.aer.tempoSaidaLigacao ? A.aer.tempoSaidaLigacao() : 380); A.evt.emit('talk:cham', { cid: e.dataset.cid }); } }
   // (0.5.9-6) com a conversa da chamada aberta, atender/recusar aparecem na faixa da chamada do chat e o cartão do meio some (ele ficava por
   // cima dos botões da faixa)
   CH.tocandoEm = (cid) => (tocando && tocando.cid === cid ? { video: tocando.ev.video, de: tocando.ev.de } : null);
@@ -217,7 +251,11 @@
     const U = A.ui, nome = nomeDe(e.de.codigo) || e.de.nome;
     const tocarAntigo = () => { if (A.cfg.v.toque === 'novo') tocar('chamada-entrada', 3000); else if (A.cfg.v.toque === 'marimba') tocar('chamada-entrada-marimba', 3400); else if (A.cfg.v.toque === 'brisa') tocar('chamada-entrada-brisa', 4000); else tocar('chamada-entrada-classico', 3000); }; // padrão: Vidro // o toque novo (ou o antigo, nas Configurações)
     // (1.0.0) os toques do Aero Bubble (o do amigo, o escolhido, o próprio); sem nenhum, o de antes
-    if (A.ui.naoPerturbe(e.de && e.de.codigo)) { /* não perturbe: o cartão aparece, mas sem tocar */ } else { const idx = A.extras ? A.extras.toqueDe(e.de.codigo) : ''; if (!idx) tocarAntigo(); else A.extras.tocarToque(idx, tocar).then((ok) => { if (!tocando || tocando.id !== e.id) { A.extras.pararToque(); pararToque(); } else if (!ok) tocarAntigo(); }); }
+    const tocarSom = () => { const idx = A.extras ? A.extras.toqueDe(e.de.codigo) : ''; if (!idx) tocarAntigo(); else A.extras.tocarToque(idx, tocar).then((ok) => { if (!tocando || tocando.id !== e.id) { A.extras.pararToque(); pararToque(); } else if (!ok) tocarAntigo(); }); };
+    const quieto = A.ui.naoPerturbe(e.de && e.de.codigo); // não perturbe: o cartão aparece, mas sem tocar
+    // (1.0.11) com o app do celular no fundo, quem toca é a tela de chamada dele; o som daqui começa quando o app voltar para a tela
+    const depois = !quieto && document.hidden && !!nativoToque();
+    if (!quieto && !depois) tocarSom();
     const atenderCom = (video) => () => atender(e, video).catch((x) => U.toast(x.message || String(x), { tipo: 'erro' }));
     const el = h('div', { class: 'cham-toque vidro', role: 'alertdialog', 'aria-label': T('Chamada de ', 'Call from ') + nome },
       h('div', { class: 'cham-toque-av' }, h('div', { class: 'tocando-ondas' }, h('i'), h('i'), h('i')), U.avatar(e.de, 64)),
@@ -233,7 +271,9 @@
     const clV = A.extras ? A.extras.extrasDe(e.de.codigo).clV : 0;
     if (clV) { el.classList.add('com-cartao'); el.prepend(h('div', { class: 'cham-toque-cartao', 'aria-hidden': 'true', estilo: { 'background-image': `url("${A.extras.urlLigacao(e.de.codigo, clV)}")` } })); }
     if (A.aer && A.aer.vestirLigacao) A.aer.vestirLigacao(el); // (1.0.0) a tela de ligação da skin (imagens e animação)
-    tocando = { id: e.id, cid: e.cid, el, ev: e };
+    tocando = { id: e.id, cid: e.cid, el, ev: e, depois: depois ? tocarSom : null };
+    // (1.0.11) no celular, vibra a cada poucos segundos enquanto toca
+    if (!quieto && (A.plat.apk || A.plat.celular) && navigator.vibrate) { const vibrar = () => { if (!document.hidden) try { navigator.vibrate([700, 350, 700]); } catch (_) { /* ok */ } }; vibrar(); tocando.vib = setInterval(vibrar, 3200); }
     document.body.append(el);
     A.ui.arrastar(el, el, { chave: 'toque' }); // (0.6.0) dá para arrastar o cartão para onde quiser (fica lembrado)
     A.evt.emit('talk:cham', { cid: e.cid }); CH.ajustarToque();
@@ -243,6 +283,7 @@
     setTimeout(() => { const b = el.querySelector('.btn.ok'); if (b && document.documentElement.dataset.entrada === 'pad') b.focus(); }, 300);
     setTimeout(() => { if (tocando && tocando.id === e.id) fecharTocando(); }, 45000);
   });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && tocando && tocando.depois) { const f = tocando.depois; tocando.depois = null; f(); } });
   function recusar(e) { fecharTocando(); A.som.tocar('chamada-fim'); API.req(`conv/${e.cid}/chamada`, { acao: 'recusar', id: e.id }).catch(() => {}); }
   async function atender(e, video) {
     fecharTocando();
@@ -564,11 +605,11 @@
     clearInterval(par.reT); par.reT = setInterval(tentar, 3000);
   }
   // refaz a conexão do zero com essa pessoa: a velha fecha e o "entrar" pede ao outro lado uma conexão nova (o som e a imagem voltam sozinhos)
-  function refazerPar(par) {
+  function refazerPar(par, { relay = true } = {}) {
     clearInterval(par.reT); par.reT = 0;
     A.log.aviso('chamada: refazendo a conexão com', par.codigo, 'do zero');
     const { codigo, dev } = par;
-    if (API.turn) (ch.relayPara = ch.relayPara || new Set()).add(codigo); // a direta não deu: a conexão nova vai pelo retransmissor
+    if (relay && API.turn) (ch.relayPara = ch.relayPara || new Set()).add(codigo); // a direta não deu: a conexão nova vai pelo retransmissor
     removerPar(par, { semSom: true });
     sinal(codigo, dev, { t: 'entrar', refazer: 1, ...meuEstado() });
     vigiarSozinho();
@@ -711,18 +752,55 @@
   // (1.0.8) QUEM RECEBE: a imagem congelou. Os dados da tela continuam chegando, mas nenhum quadro novo sai do decodificador (ele perdeu a
   // referência numa queda e espera um quadro inteiro que não vem). Em ~4 s pede um quadro inteiro; em ~8 s pede para refazer o envio SÓ para
   // você (os outros que assistem não são afetados). Antes a tela ficava parada até quem compartilha parar e mostrar de novo
+  // (1.0.11) a tela congelou e só voltou saindo e entrando de novo na chamada (o que cria uma conexão e um decodificador novos aqui). Agora
+  // quem assiste faz isso sozinho, só com essa pessoa: se nem o quadro inteiro nem refazer o envio resolveram, refaz a conexão com ela do
+  // zero (como sair e entrar). Também pega a imagem que sai do decodificador e não aparece no vídeo (conta os quadros mostrados)
+  // (o contador se rearma sozinho se ficar 3 s sem resposta: sem isso, um aviso de quadro perdido deixava ele parado e parecia congelado)
+  const contarMostrados = (v) => {
+    if (!v || !v.requestVideoFrameCallback) return;
+    const c = v._contaQ || (v._contaQ = { n: 0, g: 0, ult: 0 });
+    if (c.g && performance.now() - c.ult < 3000) return;
+    const g = ++c.g; c.ult = performance.now();
+    const f = () => { if (v._contaQ !== c || c.g !== g) return; c.n++; c.ult = performance.now(); v.requestVideoFrameCallback(f); }; v.requestVideoFrameCallback(f);
+  };
+  function refazerPelaTela(par, motivo) {
+    const ult = (ch.refezTelaDe = ch.refezTelaDe || new Map()).get(par.codigo) || 0;
+    if (Date.now() - ult < 60000) return false; // no máximo uma vez por minuto com cada pessoa
+    ch.refezTelaDe.set(par.codigo, Date.now());
+    A.log.aviso('tela da chamada: a imagem de', par.codigo, motivo + ': refazendo a conexão com ela do zero (como sair e entrar)');
+    par.congN = 0; par.mostN = 0;
+    refazerPar(par, { relay: false });
+    return true;
+  }
   async function vigiarCongelada(par) {
     const tr = par.rxJogo || (par.tr && par.tr.tela);
-    if (!par.tela || !par.midia.tela || !tr || !tr.receiver) { par.congN = 0; return; }
-    const ctlR = A.receptor && A.receptor.de && A.receptor.de(tr.receiver); if (ctlR && ctlR.proprio) { par.congN = 0; return; }
+    if (!par.tela || !par.midia.tela || !tr || !tr.receiver) { par.congN = 0; par.mostN = 0; return; }
+    const ctlR = A.receptor && A.receptor.de && A.receptor.de(tr.receiver), proprio = !!(ctlR && ctlR.proprio);
     let dec = -1, pac = -1;
     try { (await tr.receiver.getStats()).forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'video') { dec = x.framesDecoded || 0; pac = x.packetsReceived || 0; } }); } catch (_) { return; }
-    const ant = par.congAnt; par.congAnt = { dec, pac };
+    if (!ch || ch.pares.get(par.chave) !== par) return;
+    // os quadros que de fato aparecem no vídeo grande (só com a janela à vista: escondida, o navegador não desenha e nada está errado)
+    const v = ch.ui && ch.ui.palcoVideo;
+    const vendo = !!(v && v.srcObject === par.midia.tela && v.isConnected && document.visibilityState === 'visible');
+    if (vendo) contarMostrados(v);
+    const most = vendo && v._contaQ ? v._contaQ.n : -1;
+    const ant = par.congAnt; par.congAnt = { dec, pac, most };
     if (!ant || dec < 0) return;
-    if (dec > ant.dec || pac - ant.pac < 20) { par.congN = 0; return; } // andando, ou nada chegando (tela parada de quem mostra: normal)
+    if (pac - ant.pac < 20) { par.congN = 0; par.mostN = 0; return; } // nada chegando (tela parada de quem mostra: normal)
+    // sai imagem do decodificador, mas o vídeo não mostra nada novo: religa o vídeo aqui e, se continuar, refaz a conexão
+    if ((proprio || dec - ant.dec >= 10) && most >= 0 && ant.most >= 0) {
+      if (most > ant.most) par.mostN = 0;
+      else {
+        const m = par.mostN = (par.mostN || 0) + 1;
+        if (m === 2) { A.log.aviso('tela da chamada: a imagem de', par.codigo, 'é decodificada mas não aparece: religando o vídeo aqui'); v._contaQ = null; const st = v.srcObject; v.srcObject = null; v.srcObject = st; v.play().catch(() => {}); }
+        if (m === 4) refazerPelaTela(par, 'continua sem aparecer');
+      }
+    } else par.mostN = 0;
+    if (proprio || dec > ant.dec) { par.congN = 0; return; } // andando (o decodificador próprio tem o vigia dele, receptor.js)
     const n = par.congN = (par.congN || 0) + 1;
     if (n === 2) { A.log.aviso('tela da chamada: a imagem de', par.codigo, 'congelou (chegam dados, nenhum quadro novo): pedindo um quadro inteiro'); par.pediuQuadro = Date.now(); pedirQuadro(par, 'tela', tr); }
-    if (n === 4 || n === 14) { A.log.aviso('tela da chamada: a imagem de', par.codigo, 'continua congelada: pedindo para refazer o envio'); sinal(par.codigo, par.dev, { t: 'telaPreta' }); }
+    if (n === 4) { A.log.aviso('tela da chamada: a imagem de', par.codigo, 'continua congelada: pedindo para refazer o envio'); sinal(par.codigo, par.dev, { t: 'telaPreta' }); }
+    if (n === 7) refazerPelaTela(par, 'continua congelada');
   }
   // (0.7.6) QUEM RECEBE: tela toda verde é o decodificador de H.264 montando a imagem sem a referência (cada ponto zerado vira esse verde, e só
   // o que se mexe aparece, como o cursor). Vendo isso seguido, avisa quem envia (primeiro um quadro inteiro; se continuar, outro codificador)
@@ -1132,10 +1210,21 @@
     const chave = txt.replace(/ \| chegando voz| \| sem voz chegando/, '');
     if (chave !== vivaUlt) { vivaUlt = chave; A.log.info(txt); }
   }
-  function vivaAplicar(on, fim) { const N = vivaPlugin(); if (!N) return; try { Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim })).then((r) => { if (!fim) vivaLog(r, on); else vivaUlt = ''; }).catch(() => {}); } catch (e) { /* ok */ } }
+  // reabrir: depois de o Android trocar o lugar do som, a saída das vozes é aberta de novo (o Android só aplica a escolha a uma saída nova; sem
+  // isso o botão trocava o desenho e o som continuava onde estava). Só no toque do botão e uma vez ao entrar: reabrir é um corte de ~0,2 s
+  function vivaAplicar(on, fim, reabrir) {
+    const N = vivaPlugin(); if (!N) return;
+    try {
+      Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim })).then((r) => {
+        if (fim) { vivaUlt = ''; return; }
+        if (reabrir && ch && S().reabrirSaidaEls && S().reabrirSaidaEls()) A.log.info('viva-voz: saída das vozes aberta de novo (' + (on ? 'alto-falante' : 'ouvido') + ')');
+        vivaLog(r, on);
+      }).catch(() => {});
+    } catch (e) { /* ok */ }
+  }
   CH.vivaVoz = (on) => {
     A.cfg.v.vivaVoz = !!on; A.cfg.salvar();
-    if (ch) vivaAplicar(on);
+    if (ch) vivaAplicar(on, false, true);
     document.querySelectorAll('.cham-viva').forEach(CH.pintarViva);
     A.som.tocar('clique');
   };
@@ -1155,7 +1244,7 @@
   const fundoCel = (on) => { const N = vivaPlugin(); if (!N || !N.emChamada) return; try { Promise.resolve(N.emChamada({ on: !!on, titulo: on ? T('Em chamada no Aero', 'In an Aero call') : '' })).catch(() => {}); } catch (e) { /* ok */ } };
   A.evt.on('chamada:entrou', () => { [400, 3000].forEach((t) => setTimeout(() => { if (ch) fundoCel(true); }, t)); });
   A.evt.on('chamada:fim', () => fundoCel(false));
-  A.evt.on('chamada:entrou', () => { if (!vivaPlugin()) return; [0, 900, 2500, 6000].forEach((t) => setTimeout(() => { if (ch) vivaAplicar(vivaLigado()); }, t)); });
+  A.evt.on('chamada:entrou', () => { if (!vivaPlugin()) return; [0, 900, 2500, 6000].forEach((t) => setTimeout(() => { if (ch) vivaAplicar(vivaLigado(), false, t === 2500); }, t)); });
   // (1.0.8) celular: o Android pausa o motor de som do app (foi para o fundo, outro app pegou o som, o microfone reiniciou) e desfaz o viva-voz
   // sozinho; a pessoa ficava sem ouvir ninguém até sair da chamada. Durante a chamada, confere a cada 2 s e retoma o que o sistema desfez
   let vigiaSomCel = 0, ultViva = 0;
@@ -1587,9 +1676,36 @@
   // (1.0.3) QUEM TRANSMITE: a prévia da própria tela só anda com o Aero à vista. Com o jogo na frente ela era desenhada a 60 fps mesmo assim
   // (o app não "dorme" atrás do jogo, para a transmissão não parar) e disputava a placa com o jogo e com a captura. Só a prévia daqui pausa:
   // a captura e o que os outros recebem não mudam. Volta na hora quando o Aero aparece
+  // (1.0.11) quem é da conversa e não está na chamada: dá para chamar de novo de dentro dela
+  const foraDaChamada = () => {
+    if (!ch) return [];
+    const c = conversa(ch.cid); if (!c) return [];
+    const dentro = new Set([...ch.pares.values()].map((p) => p.codigo)), meu = eu().codigo;
+    return (c.membros || []).filter((m) => m && m.codigo && m.codigo !== meu && !dentro.has(m.codigo));
+  };
+  const chamandoDe = new Map(); // codigo -> até quando o botão fica em "Chamando…"
+  function abrirChamar(ancora) {
+    const U = A.ui, l = foraDaChamada().slice(0, 60);
+    if (!l.length || !ch) return;
+    const meu = ch;
+    const lista = h('div', { class: 'np-opcoes cham-chamar-lista' }, ...l.map((m) => {
+      const nome = nomeDe(m.codigo) || m.nome || m.codigo;
+      const st = h('small', { class: 'cham-chamar-st' }), b = h('button', { type: 'button', class: 'np-opcao' }, U.avatar(m, 28), h('span', { class: 'np-opcao-nome' }, h('b', {}, nome)), st, A.icone('telefone', 15));
+      const pintar = () => { const ja = (chamandoDe.get(m.codigo) || 0) > Date.now(); b.disabled = ja; b.classList.toggle('chamando', ja); st.textContent = ja ? T('Chamando…', 'Calling…') : T('Chamar', 'Call'); };
+      b.onclick = async () => {
+        if (b.disabled || ch !== meu) return;
+        chamandoDe.set(m.codigo, Date.now() + 20000); pintar(); setTimeout(() => { if (b.isConnected) pintar(); }, 20100);
+        try { await avisarServidor('chamar', { alvo: m.codigo }); A.som.tocar('chamada-saida'); U.toast(T('Chamando ', 'Calling ') + nome + '…', { ms: 2600 }); }
+        catch (e) { chamandoDe.delete(m.codigo); pintar(); U.toast((e && e.message) || String(e), { tipo: 'erro' }); }
+      };
+      pintar(); return b;
+    }));
+    U.popover(ancora, [lista], { largura: 290, titulo: T('Chamar para a chamada', 'Call into the call') });
+  }
   function pintarTudo() {
     if (!ch || !ch.ui) return;
     const ui = ch.ui, n = ch.pares.size;
+    if (ui.bChamar) ui.bChamar.hidden = !!ch.saindo || !foraDaChamada().length;
     for (const par of ch.pares.values()) {
       if (!par.tile) continue;
       const comVideo = par.cam && par.midia.cam && par.midia.cam.getVideoTracks().some((t) => t.readyState === 'live');
@@ -2044,8 +2160,9 @@
     const bMax = rb('expandir', T('Maximizar', 'Maximize'), () => CH.modo('max')); bMax.classList.add('so-pip');
     const bPip = rb('pip', T('Janelinha', 'Small window'), () => CH.modo('pip')); bPip.classList.add('so-max');
     const bMin = rb('minimizar', T('Minimizar', 'Minimize'), () => CH.modo('mini'));
-    [bMax, bPip, bMin].forEach((b) => b.classList.add('peq'));
-    const cab = h('header', { class: 'cham-cab' }, miniAvs, h('div', { class: 'cresce cham-titulo' }, h('b', {}, ch.titulo), estado), bMax, bPip, bMin);
+    const bChamar = rb('telefone', T('Chamar quem não está na chamada', 'Call someone who is not in the call'), () => abrirChamar(bChamar)); bChamar.classList.add('cham-chamar', 'so-max'); bChamar.hidden = true; // (1.0.11)
+    [bChamar, bMax, bPip, bMin].forEach((b) => b.classList.add('peq'));
+    const cab = h('header', { class: 'cham-cab' }, miniAvs, h('div', { class: 'cresce cham-titulo' }, h('b', {}, ch.titulo), estado), bChamar, bMax, bPip, bMin);
     // pílula (minimizada): microfone, desligar e abrir
     const miniMic = rb('mic', T('Microfone', 'Microphone'), () => CH.mudo());
     const mini = h('div', { class: 'cham-mini' }, miniMic, rb('desligarTel', T('Desligar', 'Hang up'), () => CH.desligar(), 'perigo'), rb('pip', T('Janelinha (com a tela)', 'Small window (with the screen)'), () => CH.modo('pip')), rb('expandir', T('Abrir a chamada', 'Open the call'), () => CH.modo('max')));
@@ -2062,7 +2179,7 @@
     if (A.extras && A.extras.pintarTelaChamada) A.extras.pintarTelaChamada(el); // (1.0.2) a cor, a imagem, as bolhas e os acessórios que você escolheu para a sua tela
     document.body.append(el);
     const roGrade = new ResizeObserver(() => pintarGrade()); roGrade.observe(pessoas); // (1.0.2) a grade de muita gente acompanha o tamanho da janela
-    ch.ui = { el, arrJanela, pessoas, canto, cantoEls: new Map(), palco, palcoVideo, palcoNome, palcoAv, palcoMidia, zoomTxt, estado, miniAvs, bMic, bCam, bTela, bSom, bSinal, msEl, miniMic, euTile, euVideo, abrirChat, chatAberto: () => !chatBox.hidden, pintarCtl, limpar: () => { roGrade.disconnect(); offsCtl.forEach((f) => f()); camCur.limpar(); if (E.lock && nosso()) E.sairLock('fim'); document.removeEventListener('keydown', tecla); if (palco.classList.contains('cheio')) telaCheia(false); if (chatCx) chatCx.limpar(); } };
+    ch.ui = { el, bChamar, arrJanela, pessoas, canto, cantoEls: new Map(), palco, palcoVideo, palcoNome, palcoAv, palcoMidia, zoomTxt, estado, miniAvs, bMic, bCam, bTela, bSom, bSinal, msEl, miniMic, euTile, euVideo, abrirChat, chatAberto: () => !chatBox.hidden, pintarCtl, limpar: () => { roGrade.disconnect(); offsCtl.forEach((f) => f()); camCur.limpar(); if (E.lock && nosso()) E.sairLock('fim'); document.removeEventListener('keydown', tecla); if (palco.classList.contains('cheio')) telaCheia(false); if (chatCx) chatCx.limpar(); } };
     CH.ativa = ch; garantirCtx();
     for (const par of ch.pares.values()) pessoas.append(tilePar(par));
     CH.modo('max');

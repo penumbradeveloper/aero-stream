@@ -43,6 +43,16 @@
         opcao(T('Notificações no celular', 'Phone notifications'), U.chave(A.cfg.v.notifCel !== false, async (v) => { A.cfg.v.notifCel = v; A.cfg.salvar(); oQue.closest('.opcao').hidden = !v; try { if (v) await A.push.ligar(); else await A.push.desligar(); } catch (e) { /* ok */ } }), T('Avisa das mensagens com o Aero no fundo ou fechado.', 'Tells you about messages with Aero in the background or closed.')),
         ((x) => { x.hidden = A.cfg.v.notifCel === false; return x; })(opcao(T('O que aparece', 'What shows'), oQue, T('Com o Aero fechado aparece só quem mandou e quantas: as mensagens são cifradas e nem o servidor lê.', 'With Aero closed only who sent it and how many show: messages are encrypted and not even the server reads them.'))));
     }
+    { // (1.0.11) Android 14+: a tela de chamada por cima da tela bloqueada precisa de uma permissão; a linha só aparece se ela faltar
+      const N = A.plat.apk && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.AeroNotif;
+      if (N && N.telaChamada) {
+        const linha = opcao(T('Tela de chamada', 'Call screen'), U.btn(T('Permitir', 'Allow'), { tipo: 'sec', peq: true, onclick: () => N.telaChamada({ pedir: true }).catch(() => {}) }),
+          T('Deixa a chamada aparecer na hora, mesmo com o celular bloqueado.', 'Lets calls show up right away, even with the phone locked.'));
+        linha.hidden = true; partes.push(linha);
+        const ver = () => N.telaChamada({}).then((r) => { linha.hidden = !!(r && r.pode); }).catch(() => {});
+        ver(); document.addEventListener('visibilitychange', () => { if (!document.hidden && linha.isConnected) ver(); });
+      }
+    }
     { // (1.0.3) em todo aparelho: a lista vale também para o não perturbe e o status com "sem notificações"
       const lista = h('div', { class: 'np-lista' });
       const amigos = () => ((A.hub && A.hub.amigos) || []).filter((a) => a.estado === 'aceita');

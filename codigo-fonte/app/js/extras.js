@@ -671,6 +671,7 @@
     const t = X.TOQUES.find((x) => x[0] === id); if (!t) return false;
     repetir('toque-x-' + id, t[4]); return true;
   };
+  X.blobToqueProprio = async () => { const d = await X.fundoConversa.ler(ID_TOQUE); if (!d || !d.blob) return null; try { if (!d.blob.name && d.nome) Object.defineProperty(d.blob, 'name', { value: d.nome }); } catch (_) { /* ok */ } return d.blob; }; // (1.0.11) para a tela de chamada do celular
   X.guardarToqueProprio = async (f) => { if (f) await idbFazer('readwrite', (s2) => s2.put({ blob: f, nome: f.name }, ID_TOQUE)); else await idbFazer('readwrite', (s2) => s2.delete(ID_TOQUE)); };
   // a escolha do toque nas Configurações (embaixo do toque de antes): com o selo, o travado só toca a prévia
   X.secaoToques = () => {

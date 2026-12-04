@@ -1502,8 +1502,17 @@
     }
     // (0.8.3) as mensagens longe da parte visível ficam com as animações PAUSADAS (estilos de bolha, brilhos, efeitos): antes cada mensagem
     // antiga carregada continuava animando fora da tela, e quanto mais mensagens antigas, mais lento ficava. Voltam a animar antes de aparecer
-    const perto = window.IntersectionObserver ? new IntersectionObserver((es) => { for (const e of es) e.target.classList.toggle('longe', !e.isIntersecting); }, { root: lista, rootMargin: '700px 0px' }) : null;
-    const vigiar = (el) => { if (perto) { el.classList.add('longe'); perto.observe(el); } return el; }; // (0.9.2) nasce parada; o observador liga a que está perto da tela
+    // (1.0.11) só PAUSA quem tem animação de fato: ligar e desligar a classe refazia o estilo da mensagem inteira, e ao rolar no celular fraco
+    // isso acontecia com dezenas de mensagens de texto simples (sem nada para pausar) a cada página. Quem chega perto da tela volta a animar
+    const temAnim = typeof Element.prototype.getAnimations === 'function';
+    // (primeiro só consulta todas, depois mexe: mexer no meio obrigava o navegador a refazer o estilo a cada consulta)
+    const foraDaTela = new WeakSet();
+    const perto = window.IntersectionObserver ? new IntersectionObserver((es) => { const pausar = [], soltar = [];
+      for (const e of es) { const el = e.target; if (e.isIntersecting) { foraDaTela.delete(el); if (el.classList.contains('longe')) soltar.push(el); } else { foraDaTela.add(el); if (!el.classList.contains('longe') && (!temAnim || el.getAnimations({ subtree: true }).length)) pausar.push(el); } }
+      for (const el of soltar) el.classList.remove('longe'); for (const el of pausar) el.classList.add('longe'); }, { root: lista, rootMargin: '700px 0px' }) : null;
+    // uma animação que começa depois numa mensagem já longe da tela (a foto ou o cartão de link que terminou de carregar) também pausa
+    if (perto) lista.addEventListener('animationstart', (e) => { const el = e.target.closest && e.target.closest('.cx-msg'); if (el && foraDaTela.has(el) && !el.classList.contains('longe')) el.classList.add('longe'); }, { passive: true });
+    const vigiar = (el) => { if (perto) { if (!temAnim) el.classList.add('longe'); perto.observe(el); } return el; }; // o observador pausa as longe da tela que animam
     const largar = (el) => { if (perto && el) perto.unobserve(el); };
     function pintar(m, junto) { return vigiar(pintar0(m, junto)); }
     function pintar0(m, junto) {

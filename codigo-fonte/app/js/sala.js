@@ -1322,11 +1322,22 @@
   // um "ganho" de mentira com a mesma cara do GainNode (gain.value, connect, disconnect), para o resto do código não mudar
   function somElemento(stream, tela) {
     const x = { el: new Audio(), v: 1, tela: !!tela };
-    x.el.autoplay = true; x.el.setAttribute('playsinline', ''); x.el.srcObject = stream; elsAndroid.add(x); volEl(x); tocarEl(x.el);
+    x.st = stream; x.el.autoplay = true; x.el.setAttribute('playsinline', ''); x.el.srcObject = stream; elsAndroid.add(x); volEl(x); tocarEl(x.el);
     x.gain = { gain: { get value() { return x.v; }, set value(n) { x.v = +n || 0; volEl(x); } }, connect() {}, disconnect() {} };
     x.parar = () => { elsAndroid.delete(x); try { x.el.pause(); x.el.srcObject = null; } catch (e) { /* ok */ } };
     return x;
   }
+  // (1.0.10) o Android decide por onde sai um som (alto-falante ou ouvido) quando a saída dele é CRIADA: a voz que começou antes do modo de chamada
+  // (ou fora dele) ficava presa no alto-falante, e o botão do viva-voz não mudava nada. Fecha a saída de todas as vozes ao mesmo tempo e abre de
+  // novo (~0,2 s), já no modo e no lugar escolhidos
+  let reabrindo = 0;
+  S.reabrirSaidaEls = () => {
+    if (!elsAndroid.size || reabrindo) return false;
+    const lista = [...elsAndroid];
+    lista.forEach((x) => { try { x.el.pause(); x.el.srcObject = null; } catch (e) { /* ok */ } });
+    reabrindo = setTimeout(() => { reabrindo = 0; lista.forEach((x) => { if (!elsAndroid.has(x)) return; try { x.el.srcObject = x.st; volEl(x); tocarEl(x.el); } catch (e) { /* ok */ } }); }, 220);
+    return true;
+  };
   S._elsAndroid = () => [...elsAndroid].map((x) => ({ parado: x.el.paused, mudo: x.el.muted, vol: +x.el.volume.toFixed(3), vivo: !!(x.el.srcObject && x.el.srcObject.getAudioTracks().some((t) => t.readyState === 'live')) })); // para os testes
   const ctxAudio = () => {
     const c = A.som.destravar() || A.som.ctx;

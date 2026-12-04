@@ -4391,7 +4391,7 @@ select.campo.sel-aberto { box-shadow: 0 0 0 3px color-mix(in srgb, var(--cor) 30
 @media (max-width: 760px) { .mu-pip { display: none; } }
 /* (1.0.3) o PiP da Jam ("Ouvir junto"): sempre na tela enquanto você ouve junto, é por ele que se sai da Jam */
 .ouv-pip { position: fixed; left: 16px; bottom: 16px; z-index: 60; display: flex; align-items: center; gap: 10px; width: min(280px, calc(100vw - 32px)); padding: 7px 7px 7px 7px; border-radius: 18px; animation: muPipEntra .4s var(--mola, ease) both; }
-body:has(.mu-pip) .ouv-pip { bottom: 84px; }
+body:has(> .mu-pip) .ouv-pip { bottom: 84px; }
 .ouv-pip.sai { animation: muPipSai .22s ease-in both; }
 .ouv-pip-capa { position: relative; flex: none; display: grid; place-items: center; width: 40px; height: 40px; overflow: hidden; border-radius: 11px; color: rgba(255,255,255,.85); background: linear-gradient(135deg, #1b4a6b, #0b2236); box-shadow: inset 0 0 0 1px rgba(255,255,255,.3); }
 .ouv-pip-capa img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -4408,7 +4408,7 @@ body:has(.mu-pip) .ouv-pip { bottom: 84px; }
 @media (max-width: 760px) {
   .ouv-pip { left: 8px; bottom: calc(76px + var(--seg-baixo)); width: min(280px, calc(100vw - 16px)); padding: 5px 5px 5px 5px; }
   .ouv-pip-capa { width: 36px; height: 36px; }
-  body:has(.ouv-pip) .home.col { padding-bottom: calc(140px + var(--seg-baixo)); }
+  body:has(> .ouv-pip) .home.col { padding-bottom: calc(140px + var(--seg-baixo)); }
   html[data-teclado] .ouv-pip { display: none; }
 }
 .mu-menu { display: flex; flex-direction: column; gap: 10px; }
@@ -5092,10 +5092,10 @@ button.ig-autor:hover { background: color-mix(in srgb, var(--cor) 12%, transpare
   [data-barra=doca][data-doca=direita] .home.col { padding-right: 18px; padding-bottom: calc(8px + var(--seg-baixo)); }
   .conteudo.com-tk { padding-bottom: 4px; }
   /* conversa aberta: o cartão do seu perfil sai da frente (a conversa sobe); as abas continuam no lugar delas */
-  [data-barra=bolha] .home:has(.tk.com-conversa) > .topo { padding: 0; margin: 0; min-height: 0; height: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
-  [data-barra=bolha] .home:has(.tk.com-conversa) > .topo::after { display: none; }
-  [data-barra=bolha] .home:has(.tk.com-conversa) > .topo > :not(.abas) { display: none; }
-  [data-barra=bolha] .home.col:has(.tk.com-conversa) { gap: 0; }
+  [data-barra=bolha] .home.tk-conversa > .topo { padding: 0; margin: 0; min-height: 0; height: 0; border: 0; background: none; box-shadow: none; overflow: visible; }
+  [data-barra=bolha] .home.tk-conversa > .topo::after { display: none; }
+  [data-barra=bolha] .home.tk-conversa > .topo > :not(.abas) { display: none; }
+  [data-barra=bolha] .home.col.tk-conversa { gap: 0; }
 }
 /* (0.9.2) doca nas laterais: as bolhas não são mais espremidas (cada uma do seu tamanho, sem entrar na outra) e a linha da aba aberta
    fica em pé, do lado de fora (encostada na borda da tela), sem passar por cima da bolha de baixo */
@@ -6456,3 +6456,9 @@ button.cx-recolhe > small { margin-left: auto; font-weight: 600; }
 .mesa-tela.on img { opacity: 1; }
 .chip-tela { padding: 4px 12px; border-radius: 30px; border: 1px solid rgba(120,150,170,.35); background: rgba(var(--vidro-rgb), .12); color: var(--texto); font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; transition: background .2s, border-color .2s; }
 .chip-tela.on { background: var(--cor); border-color: var(--cor); color: var(--sobre-cor, #fff); }
+/* (1.0.11) chamar quem não está na chamada: a lista com o estado de cada um */
+.cham-chamar-lista .np-opcao { cursor: pointer; }
+.cham-chamar-lista .np-opcao:disabled { cursor: default; opacity: .75; }
+.cham-chamar-st { flex: none; font-size: 12px; opacity: .8; }
+.cham-chamar-lista .np-opcao.chamando .cham-chamar-st { color: var(--ok, #3ccf7a); opacity: 1; }
+.cham-cab .btn.cham-chamar[hidden] { display: none; }

@@ -5,7 +5,7 @@
 // - App do Android: o próprio app pergunta as novidades em segundo plano com o mesmo token.
 import { resposta, erro, hex } from './util.js';
 
-const MAX_AVISOS = 30, VIDA_AVISO = 3 * 24 * 3600e3, MAX_APARELHOS = 10;
+const MAX_AVISOS = 30, VIDA_AVISO = 3 * 24 * 3600e3, MAX_APARELHOS = 10, VIDA_CHAMADA = 45000;
 // só os serviços de push de verdade (o servidor não faz pedido para endereço qualquer)
 const HOSTS_PUSH = /^(fcm\.googleapis\.com|android\.googleapis\.com|updates\.push\.services\.mozilla\.com|[a-z0-9.-]+\.notify\.windows\.com|[a-z0-9.-]*push\.apple\.com)$/;
 const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -95,6 +95,15 @@ export class Push {
   async rotaPublica(rota, b, ip) {
     if (rota === 'push/fundo') return this.fundo(b, ip);
     if (rota === 'push/fcm') return this.guardarFcm(b, ip);
+    if (rota === 'push/recusar') { // (1.0.11) "Recusar" na tela de chamada do celular (bloqueado, sem o app aberto)
+      if (!this.hub.limitar('pushx:' + ip, 20, 60000)) return erro('Devagar!', 429);
+      const t = typeof b.t === 'string' && /^[A-Za-z0-9]{40}$/.test(b.t) ? b.t : '', cid = typeof b.cid === 'string' && /^[A-Za-z0-9_-]{4,40}$/.test(b.cid) ? b.cid : '';
+      if (!t || !cid) return resposta({ ok: false });
+      const ap = await this.st.get('pt:' + (await sha(t)));
+      if (!ap || !(await this.st.get(ap.s))) return resposta({ fim: true });
+      await this.hub.social.recusarDeFora(ap.c, cid).catch(() => {});
+      return resposta({ ok: true });
+    }
     if (rota !== 'push/novas') return null;
     if (!this.hub.limitar('pushn:' + ip, 40, 60000)) return erro('Devagar!', 429);
     const t = typeof b.t === 'string' && /^[A-Za-z0-9]{40}$/.test(b.t) ? b.t : '';
@@ -111,7 +120,10 @@ export class Push {
     const lidas = Object.keys(pl).filter((cid) => (pl[cid] > desde || (pl[cid] === desde && !(ap.lv || []).includes(cid))) && !lista.some((x) => x.cid === cid && x.t > pl[cid]));
     const agora = Date.now(); ap.desde = agora + 1; ap.ultima = agora; ap.lv = Object.keys(pl).filter((cid) => pl[cid] === agora).slice(0, 30); if (!ap.lv.length) delete ap.lv;
     ap.vn = lista.filter((x) => x.t === agora).map((x) => x.cid).slice(0, 30); if (!ap.vn.length) delete ap.vn; await this.st.put(k, ap);
-    return resposta({ novas: lista.slice(-15), lidas: lidas.slice(0, 30) });
+    // (1.0.11) as chamadas tocando vêm à parte (o app antigo nem olha para elas); as que acabaram tiram o aviso de chamada
+    const chamadas = lista.filter((x) => x.ch && agora - x.t < VIDA_CHAMADA).slice(-3);
+    const pcf = (await this.st.get('pcf:' + ap.c)) || {}, cfim = Object.keys(pcf).filter((cid) => pcf[cid] >= desde - 1 && agora - pcf[cid] < VIDA_CHAMADA * 2).slice(0, 10);
+    return resposta({ novas: lista.filter((x) => !x.ch).slice(-15), lidas: lidas.slice(0, 30), chamadas, cfim });
   }
 
   async rota(conta, rota, metodo, b, chaveSessao) {
@@ -185,6 +197,19 @@ export class Push {
     // (1.0.3) os celulares com o push do Google tiram a notificação na hora (antes, só na próxima checagem)
     const envios = [];
     for (const k of (await this.st.get('pd:' + contaId)) || []) { const ap = await this.st.get(k); if (ap && ap.f) envios.push(this.fcmTocar(contaId, k, ap, 'l')); }
+    if (envios.length) { const p = Promise.all(envios); try { this.hub.ctx.waitUntil(p); } catch (_) { await p; } }
+  }
+
+  // (1.0.11) a chamada acabou (quem ligou desistiu, ou a pessoa recusou/atendeu em outro aparelho): o celular para de tocar na hora
+  async fimChamada(contaId, cid) {
+    const av = (await this.st.get('pn:' + contaId)) || [];
+    if (!av.some((x) => x.ch && x.cid === cid)) return;
+    const agora = Date.now(), pcf = (await this.st.get('pcf:' + contaId)) || {};
+    for (const [c, t] of Object.entries(pcf)) if (agora - t > VIDA_CHAMADA * 2) delete pcf[c];
+    pcf[cid] = agora;
+    await this.st.put({ ['pn:' + contaId]: av.filter((x) => !(x.ch && x.cid === cid)), ['pcf:' + contaId]: pcf });
+    const envios = [];
+    for (const k of (await this.st.get('pd:' + contaId)) || []) { const ap = await this.st.get(k); if (ap && ap.f) envios.push(this.fcmTocar(contaId, k, ap, 'n')); }
     if (envios.length) { const p = Promise.all(envios); try { this.hub.ctx.waitUntil(p); } catch (_) { await p; } }
   }
 

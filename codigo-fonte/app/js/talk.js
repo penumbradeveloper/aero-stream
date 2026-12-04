@@ -452,7 +452,7 @@
     const cid = new URLSearchParams(location.search).get('conv');
     if (cid && /^[\w-]{1,64}$/.test(cid)) { try { history.replaceState(null, '', location.pathname); } catch (e) { /* ok */ } const tira = A.evt.on('hub:conectou', () => { tira(); setTimeout(() => TK.irPara && TK.irPara(cid), 800); }); }
   }
-  { const N = A.plat.apk && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.AeroNotif; if (N && N.addListener) N.addListener('clique', (d) => { const cid = d && d.cid; if (cid && TK.irPara) setTimeout(() => TK.irPara(cid), 300); }); }
+  { const N = A.plat.apk && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.AeroNotif; if (N && N.addListener) N.addListener('clique', (d) => { const cid = d && d.cid; if (cid && TK.irPara) setTimeout(() => TK.irPara(cid), 300); if (cid && d.atender && A.chamada && A.chamada.atenderDeFora) A.chamada.atenderDeFora(cid); }); }
   // (0.8.3) quem está digitando em cada conversa (mesmo sem ela aberta): a lista de conversas e a de membros mostram a bolinha com "..."
   const digitam = new Map(); // cid (de cima: o grupo, não o chat de dentro) -> Map(codigo -> até quando)
   const cidDeCima = (cid) => { const c = TK.conversas.find((x) => x.id === cid); return (c && c.pai) || cid; };
@@ -811,6 +811,9 @@
     const ladoOnde = () => (A.arranjo ? A.arranjo.v().lado : 'esquerda');
     const borda = A.arranjo ? A.arranjo.borda({ peca: 'lado', el: lado, onde: ladoOnde, medir: () => raiz.getBoundingClientRect(), redimensionar: true }) : null;
     const raiz = h('div', { class: 'tk' + (sub ? '' : '') }, lado, borda, painel);
+    // (1.0.11) a barra de cima some com a conversa aberta: antes era um ".home:has(.tk.com-conversa)", e o navegador reconferia esse :has a
+    // cada mensagem que entrava ou saía do chat (no celular fraco, rolar o chat refazia o estilo da tela inteira)
+    const homeConversa = () => { const f = () => { const hm = raiz.closest('.home'); if (hm) hm.classList.toggle('tk-conversa', raiz.classList.contains('com-conversa')); }; f(); requestAnimationFrame(f); };
     el.append(raiz);
     // (0.7.14) segurar e arrastar: a lista (para a direita, para cima ou para baixo, compacta) e o seu cartão (em cima ou embaixo da lista)
     if (A.arranjo) {
@@ -1195,7 +1198,7 @@
     }
     async function abrir(c) {
       if (!c) return;
-      atual = c; TK.aberta = c.id; A.evt.emit('onde'); raiz.classList.add('com-conversa'); kidAberto = A.cripto && A.cripto.kid;
+      atual = c; TK.aberta = c.id; A.evt.emit('onde'); raiz.classList.add('com-conversa'); homeConversa(); kidAberto = A.cripto && A.cripto.kid;
       A.store.gravar('aero-talk-ultima', c.id); // ao voltar para o Aero Talk, abre de novo nesta conversa
       A.evt.emit('talk:abriu', c.id); // (0.8.7) a Música junto passa a tocar a última conversa aberta que está tocando
       pintarLista();
@@ -1490,7 +1493,7 @@
       const api = A.separar.abrir('talk', painel, { titulo: TK.titulo(c), aviso: T('Esta conversa está numa janela separada', 'This chat is in a separate window'), aoVoltar: () => { const sc = sepConv; sepConv = null; if (sc && !sc.semReabrir && atual && atual.id === sc.cid && painel.isConnected) abrir(atual); } }); // (1.0.2) de volta: a conversa abre de novo, carregando direito (o chat tinha ficado preso à outra janela)
       if (api) sepConv = { cid: c.id, api };
     }
-    function fecharConversa() { if (sepConv) { sepConv.semReabrir = true; sepConv.api.fechar(); } A.store.gravar('aero-talk-ultima', ''); atual = null; TK.aberta = null; A.evt.emit('onde'); raiz.classList.remove('com-conversa'); painel.textContent = ''; painel.append(vazioConv); pintarLista(); }
+    function fecharConversa() { if (sepConv) { sepConv.semReabrir = true; sepConv.api.fechar(); } A.store.gravar('aero-talk-ultima', ''); atual = null; TK.aberta = null; A.evt.emit('onde'); raiz.classList.remove('com-conversa'); homeConversa(); painel.textContent = ''; painel.append(vazioConv); pintarLista(); }
 
     const opcoesChat = TK.opcoesChat;
     // ---------- procurar na conversa (0.6.0, inspirado na busca do Discord) ----------

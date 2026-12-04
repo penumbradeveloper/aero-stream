@@ -1051,12 +1051,24 @@ export class Social {
         await this.chamadaEntrar(cv, conta.id, dev, cv.cham.id);
         // (1.0.2) na conversa a dois, quem não está na chamada é chamado de novo (antes "ligar" só entrava, sem tocar o telefone dela)
         const fora = cv.tipo === 'dm' && cv.canal !== 'voz' ? alvos.filter((x) => !(cv.cham.quem || {})[x]) : [];
-        if (fora.length) this.avisar(fora, { tipo: 'chamada', cid: cv.id, id: cv.cham.id, video: !!cv.cham.video, de: eu, grupo: '' });
+        if (fora.length) { this.avisar(fora, { tipo: 'chamada', cid: cv.id, id: cv.cham.id, video: !!cv.cham.video, de: eu, grupo: '' }); await this.pushChamada(fora, cv, conta, eu); }
         return resposta({ ok: true, entrou: cv.cham.id, convidados: [] });
       }
       await this.chamadaEntrar(cv, conta.id, dev, id, !!b.video);
       // (0.7.14) chamada de voz de dentro de um grupo: como uma sala de voz, quem quiser entra (não toca o telefone de ninguém)
-      if (cv.canal !== 'voz') this.avisar(alvos, { tipo: 'chamada', cid: cv.id, id, video: !!b.video, de: eu, grupo: cv.tipo === 'grupo' ? cv.nome : '' });
+      if (cv.canal !== 'voz') { this.avisar(alvos, { tipo: 'chamada', cid: cv.id, id, video: !!b.video, de: eu, grupo: cv.tipo === 'grupo' ? cv.nome : '' }); await this.pushChamada(alvos, cv, conta, eu); }
+    } else if (acao === 'chamar') {
+      // (1.0.11) de dentro da chamada, toca de novo para uma pessoa da conversa que não está nela (como se tivesse acabado de ligar)
+      if (!cv.cham || !(cv.cham.quem || {})[conta.id]) return erro('Você não está nesta chamada.', 409);
+      const cod = txt(b.alvo, 40);
+      let alvo = '';
+      for (const x of alvos) { if ((cv.cham.quem || {})[x]) continue; const p = await this.publico(x); if (p && p.codigo === cod) { alvo = x; break; } }
+      if (!alvo) return erro('Essa pessoa não pode ser chamada agora.', 404);
+      if (cv.tipo === 'dm' && !this.amigos(conta, alvo)) return erro('Só dá para ligar para amigos.', 403);
+      if (!this.hub.limitar('champ:' + conta.id + ':' + alvo, 3, 60000) || !this.hub.limitar('cham:' + conta.id, 12, 60000)) return erro('Devagar! Espere um pouco para chamar de novo.', 429);
+      this.avisar([alvo], { tipo: 'chamada', cid: cv.id, id: cv.cham.id, video: !!cv.cham.video, de: eu, grupo: cv.tipo === 'grupo' ? cv.nome : '' });
+      await this.pushChamada([alvo], cv, conta, eu);
+      return resposta({ ok: true });
     } else if (acao === 'entrar') {
       if (cv.tipo === 'dm' && !this.amigos(conta, alvos[0])) return erro('Só dá para ligar para amigos.', 403); // (0.9.6) amizade desfeita: não entra mais
       if (cv.cham && Date.now() - (cv.cham.inicio || 0) > 15000) { await this.podarChamada(cv); if (!cv.cham && !b.retomar) return erro('Essa chamada já acabou.', 409); } // só tinha quem já tinha caído
@@ -1067,8 +1079,8 @@ export class Social {
       await this.chamadaEntrar(cv, conta.id, dev, viva || id, false, !!b.retomar);
       return resposta({ ok: true, entrou: cv.cham ? cv.cham.id : id, convidados: [] });
     } else if (acao === 'sair') await this.chamadaSair(cv, conta.id, dev);
-    else if (acao === 'cancelar') { this.avisar(alvos, { tipo: 'chamada-fim', cid: cv.id, id }); await this.chamadaSair(cv, conta.id, dev); }
-    else if (acao === 'recusar') this.avisar(Object.keys(cv.membros), { tipo: 'chamada-recusada', cid: cv.id, id, de: eu }); // inclui os seus outros aparelhos (param de tocar)
+    else if (acao === 'cancelar') { this.avisar(alvos, { tipo: 'chamada-fim', cid: cv.id, id }); for (const x of alvos) await this.hub.push.fimChamada(x, cv.id).catch(() => {}); await this.chamadaSair(cv, conta.id, dev); }
+    else if (acao === 'recusar') { this.avisar(Object.keys(cv.membros), { tipo: 'chamada-recusada', cid: cv.id, id, de: eu }); await this.hub.push.fimChamada(conta.id, cv.id).catch(() => {}); } // inclui os seus outros aparelhos (param de tocar)
     else return erro('Ação desconhecida.');
     return resposta({ ok: true, convidados: (await Promise.all(alvos.map((x) => this.publico(x)))).filter(Boolean).map((p) => p.codigo) });
   }
@@ -1131,6 +1143,26 @@ export class Social {
     else await this.st.put('cv:' + cv.id, cv);
     // (0.9.0) todos da conversa ficam sabendo (antes só quem pedisse a lista de novo via que a chamada tinha acabado)
     this.avisar(Object.keys(cv.membros), { tipo: 'chamada-estado', cid: cv.id, cham: cv.cham && Object.keys(cv.cham.quem || {}).length ? await this.chamadaPublica(cv) : null });
+  }
+  // (1.0.11) o celular no fundo ou fechado também toca (e vibra) quando alguém liga; segue as mesmas regras do push de mensagem
+  async pushChamada(ids, cv, conta, eu) {
+    for (const id of ids) {
+      try {
+        const c = await this.get('c:' + id); if (!c) continue;
+        const r = (c.convs || {})[cv.id] || {};
+        const passa = !!(c.prefs && c.prefs.v && Array.isArray(c.prefs.v.npExclusivos) && c.prefs.v.npExclusivos.includes(eu.codigo));
+        const quieto = (c.status === 'ocupado' || !!(c.stc && c.stc.sn)) && !passa;
+        const mudoPai = !!(cv.pai && c.convs && c.convs[cv.pai] && c.convs[cv.pai].mudo);
+        if (bloqueio(conta, c) || r.mudo || mudoPai || quieto) continue;
+        await this.hub.push.avisar(id, { cid: cv.id, de: eu.nome || '', cod: eu.codigo, av: eu.av, g: cv.tipo === 'dm' ? '' : (cv.nome || ''), ch: cv.cham && cv.cham.video ? 'v' : 'a' });
+      } catch (_) { /* o aviso dentro do app continua */ }
+    }
+  }
+  async recusarDeFora(contaId, cid) {
+    const cv = await this.get('cv:' + cid);
+    if (!cv || !cv.membros || !cv.membros[contaId]) return;
+    if (cv.cham && cv.cham.id) this.avisar(Object.keys(cv.membros), { tipo: 'chamada-recusada', cid: cv.id, id: cv.cham.id, de: await this.publico(contaId) });
+    await this.hub.push.fimChamada(contaId, cv.id);
   }
   async chamadaPublica(cv) {
     if (cv.cham && Date.now() - (cv.cham.inicio || 0) > 15000) await this.podarChamada(cv); // (logo no começo o aparelho pode ainda estar conectando)

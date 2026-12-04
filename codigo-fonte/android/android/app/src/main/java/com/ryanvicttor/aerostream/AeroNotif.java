@@ -65,6 +65,7 @@ public class AeroNotif extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume(); naTela = true;
+        AeroToqueServico.parar(getContext(), ""); // (1.0.11) abriu o app: a chamada continua dentro dele
         getContext().getSharedPreferences(AeroPushJob.PREFS, Context.MODE_PRIVATE).edit().putLong("fundo", 0).apply();
         AeroPushAlarme.cancelar(getContext());
         AeroPushJob.avisarFundo(getContext(), false);
@@ -151,7 +152,12 @@ public class AeroNotif extends Plugin {
                         else for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) { ok = am.setCommunicationDevice(d); break; }
                         // (1.0.8) alguns aparelhos recusam o jeito novo: vai pelo antigo, que continua valendo
                         if (!ok) { try { am.setSpeakerphoneOn(true); ok = am.isSpeakerphoneOn(); } catch (Exception e2) { /* ok */ } }
-                    } else am.clearCommunicationDevice();
+                    } else {
+                        // (1.0.11) modo chamada: escolhe o OUVIDO de propósito (só desfazer o alto-falante deixava o som onde o navegador tinha posto)
+                        ok = false;
+                        if (!fone) for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) { ok = am.setCommunicationDevice(d); break; }
+                        if (!ok) { am.clearCommunicationDevice(); try { am.setSpeakerphoneOn(false); } catch (Exception e2) { /* ok */ } ok = true; }
+                    }
                 } else am.setSpeakerphoneOn(on);
             }
         } catch (Exception e) { ok = false; }
@@ -215,6 +221,7 @@ public class AeroNotif extends Plugin {
         intent.removeExtra("aeroCid");
         JSObject d = new JSObject();
         d.put("cid", cid);
+        if (intent.getBooleanExtra("aeroAtender", false)) { d.put("atender", true); intent.removeExtra("aeroAtender"); } // (1.0.11) "Atender" na tela de chamada
         notifyListeners("clique", d, true);
     }
 
@@ -238,6 +245,47 @@ public class AeroNotif extends Plugin {
 
     private boolean pode() {
         return Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(getContext(), Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    // (1.0.11) o toque escolhido no app, para a tela de chamada tocar com o app fechado (o app manda de novo quando a escolha muda)
+    static File arquivoToque(Context ctx) {
+        File d = new File(ctx.getFilesDir(), "toque");
+        File[] l = d.listFiles();
+        return l != null && l.length > 0 ? l[0] : null;
+    }
+
+    @PluginMethod
+    public void guardarToque(PluginCall call) {
+        final String b64 = call.getString("b64", "");
+        String ext = call.getString("ext", "wav");
+        final String e2 = ext != null && ext.matches("^[a-z0-9]{1,5}$") ? ext : "wav";
+        new Thread(() -> {
+            try {
+                File d = new File(getContext().getFilesDir(), "toque");
+                if (!d.isDirectory()) d.mkdirs();
+                File[] velhos = d.listFiles();
+                if (velhos != null) for (File f : velhos) f.delete();
+                if (b64 != null && !b64.isEmpty()) {
+                    byte[] bs = Base64.decode(b64, Base64.DEFAULT);
+                    if (bs.length > 6 * 1048576) { call.reject("grande"); return; }
+                    try (FileOutputStream o = new FileOutputStream(new File(d, "toque." + e2))) { o.write(bs); }
+                }
+                call.resolve();
+            } catch (Exception ex) { call.reject("falhou"); }
+        }).start();
+    }
+
+    // (1.0.11) Android 14+: a tela de chamada por cima da tela bloqueada precisa da permissão "tela cheia" (o atalho abre o lugar certo)
+    @PluginMethod
+    public void telaChamada(PluginCall call) {
+        boolean pode = true;
+        if (Build.VERSION.SDK_INT >= 34) { NotificationManager nm = (NotificationManager) getContext().getSystemService(Context.NOTIFICATION_SERVICE); pode = nm == null || nm.canUseFullScreenIntent(); }
+        if (!pode && call.getBoolean("pedir", false) && getActivity() != null) {
+            try { getActivity().startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + getContext().getPackageName()))); } catch (Exception e) { /* ok */ }
+        }
+        JSObject r = new JSObject();
+        r.put("pode", pode);
+        call.resolve(r);
     }
 
     @PluginMethod

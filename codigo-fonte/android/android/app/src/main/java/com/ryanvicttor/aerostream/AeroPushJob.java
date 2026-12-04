@@ -116,6 +116,16 @@ public class AeroPushJob extends JobService {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) for (int i = 0; i < lidas.length(); i++) nm.cancel(("push-" + lidas.optString(i, "")).hashCode());
         }
+        // (1.0.11) chamadas: as que acabaram param de tocar; a mais nova tocando abre a tela de chamada
+        JSONArray cf = d.optJSONArray("cfim");
+        if (cf != null) for (int i = 0; i < cf.length(); i++) AeroToqueServico.parar(ctx, cf.optString(i, ""));
+        JSONArray chs = d.optJSONArray("chamadas");
+        if (chs != null && chs.length() > 0) {
+            JSONObject c = chs.getJSONObject(chs.length() - 1);
+            boolean acabou = false;
+            if (cf != null) for (int i = 0; i < cf.length(); i++) if (cf.optString(i, "").equals(c.optString("cid", ""))) acabou = true;
+            if (!acabou) AeroToqueServico.tocar(ctx, c);
+        }
         JSONArray l = d.optJSONArray("novas");
         if (l == null || l.length() == 0) return;
         Map<String, JSONObject> ult = new LinkedHashMap<>();

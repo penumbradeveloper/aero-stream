@@ -119,7 +119,7 @@ export default {
     if (url.pathname === '/api/falar' && request.method === 'GET') return falar(request, url, env, midia.limiteIp); // (1.0.6) "Ouvir" do dicionário
     if (url.pathname === '/api/sv' && request.method === 'GET') return steamVideo(request, url, env); // (1.0.3) trailer da Steam e fundo animado do perfil
     if (url.pathname === '/api/twvideo' && request.method === 'GET') return midia.twVideo(request, url.searchParams.get('u') || '', env);
-    if (url.pathname.startsWith('/api/musica') || ['/api/letterboxd', '/api/busca', '/api/link'].includes(url.pathname)) {
+    if (url.pathname.startsWith('/api/musica') || ['/api/letterboxd', '/api/busca', '/api/link', '/api/episodios'].includes(url.pathname)) {
       if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
       const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { ...CORS, ...SEGURANCA, 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } });
       const auth = request.headers.get('Authorization') || '';

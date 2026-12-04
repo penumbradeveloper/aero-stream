@@ -496,6 +496,21 @@ async function apple(tipo, q) {
 const palavrasDe = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[’'`´]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
 const LIXO_JOGO = /\b(soundtrack|ost|demo|playtest|dlc|song pack|music pack|artbook|art book|digital art ?book|wallpapers?|season pass|expansion pass|bundle|upgrade|deluxe edition upgrade|costume|skin pack|pre-?order|bonus content)\b/i;
 const LIXO_MUSICA = /\b(karaoke|instrumental|cover|tribute|remix|rmx|sped up|slowed|8d|lullaby|ringtone)\b/i;
+// (1.0.14) o mesmo título vindo de duas fontes (a Steam e a Wikipédia): fica um só, mas com o melhor de cada um — a arte, o ícone e
+// a página da Steam, o ano e os consoles da Wikipédia, e o nome escrito normal (não TUDO EM MAIÚSCULAS)
+const maiusculo = (t) => /\p{Lu}{3}/u.test(t) && t === t.toUpperCase();
+function juntarIgual(tipo, a, b) {
+  if (!a.c && b.c) a.c = b.c;
+  if (tipo !== 'j' && tipo !== 'jg') return;
+  const steam = (x) => /store\.steampowered\.com\/app\//.test(x.u || '');
+  if (steam(b) && !steam(a)) { a.u = b.u; if (b.c) a.c = b.c; if (b.f) a.f = b.f; }
+  if (!a.i && b.i) a.i = b.i;
+  if (maiusculo(a.t) && b.t && !maiusculo(b.t)) a.t = b.t;
+  const partes = [...String(a.a || '').split(' · '), ...String(b.a || '').split(' · ')].map((x) => x.trim()).filter((x) => x && x !== 'Steam');
+  const unicas = partes.filter((x, i) => partes.indexOf(x) === i), ano = unicas.filter((x) => /^(19|20)\d\d$/.test(x)).slice(0, 1);
+  const resto = unicas.filter((x) => !/^(19|20)\d\d$/.test(x)).sort((x, y) => /^Metacritic/.test(x) - /^Metacritic/.test(y));
+  if (unicas.length) a.a = [...ano, ...resto].slice(0, 3).join(' · ');
+}
 export function ordenarBusca(tipo, q, lista) {
   const musica = tipo === 'm' || tipo === 'l' || tipo === 'mu';
   const qn = palavrasDe(q), qp = qn.split(' ').filter(Boolean); if (!qp.length) return lista;
@@ -520,7 +535,7 @@ export function ordenarBusca(tipo, q, lista) {
     const k = palavrasDe(y.x.t).replace(/ /g, '') + (musica ? '|' + palavrasDe(y.x.a).replace(/ /g, '') : '');
     const ja = vistos.get(k) || [], a = ano(y.x);
     const igual = ja.find((z) => musica || !a || !ano(z) || Math.abs(ano(z) - a) <= 1); // o mesmo nome em ano bem diferente é outra obra (o remake)
-    if (igual) { if (!igual.c && y.x.c) igual.c = y.x.c; continue; }
+    if (igual) { juntarIgual(tipo, igual, y.x); continue; }
     ja.push(y.x); vistos.set(k, ja); out.push(y.x);
   }
   return out;
@@ -537,7 +552,7 @@ export async function buscar(tipo, q) {
     const fim = ordenarBusca(tipo, q, [...l, ...w2]).slice(0, max);
     return tipo === 'j' || tipo === 'jg' ? capasSteam(fim) : fim;
   };
-  try { return await guardado('b14:' + tipo + ':' + encodeURIComponent(q.toLowerCase()), 21600, fazer); } catch (e) { return fazer(); }
+  try { return await guardado('b15:' + tipo + ':' + encodeURIComponent(q.toLowerCase()), 21600, fazer); } catch (e) { return fazer(); }
 }
 
 // ---------- YouTube: busca de vídeos (a página pública de resultados) ----------

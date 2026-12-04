@@ -198,7 +198,7 @@ input[type=color] { flex: none; width: 46px; height: 40px; padding: 2px; border:
 .avatar .pt { position: absolute; z-index: 1; right: -2px; bottom: -2px; box-shadow: 0 1px 3px rgba(0,0,0,.35); width: 28%; height: 28%; border-radius: 50%; border: 2px solid #fff; background: var(--ok); }
 .avatar .pt.ausente { background: var(--aviso); } .avatar .pt.offline { background: #8a9ba8; }
 /* (0.5.9-7) não perturbe: vermelho com um traço; invisível: anel cinza */
-.avatar .pt.ocupado { background: linear-gradient(#fff, #fff) center / 55% 22% no-repeat, #e5473b; } .avatar .pt.invisivel { background: #8a9ba8; box-shadow: inset 0 0 0 3px #d5dee6, 0 1px 3px rgba(0,0,0,.35); }
+.avatar .pt.ocupado { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='4.5' y='8' width='11' height='4' rx='2' fill='%23fff'/%3E%3C/svg%3E") center / 100% 100% no-repeat, #e5473b; } .avatar .pt.invisivel { background: #8a9ba8; box-shadow: inset 0 0 0 3px #d5dee6, 0 1px 3px rgba(0,0,0,.35); }
 .pilula.ocupado { background: #e5473b; color: #fff; }
 /* (0.8.3) status personalizado: a bolinha na cor escolhida, com o ícone (controle, monitor ou </>) em branco por cima */
 .avatar .pt.pers { background: var(--stc) !important; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
@@ -2137,7 +2137,7 @@ html.ar-arrastando, html.ar-arrastando * { cursor: grabbing !important; user-sel
 .menu-sub { z-index: 71; min-width: 190px; }
 .menu-it.sel { font-weight: 700; } .menu-it.sel > svg:last-child { margin-left: auto; }
 .menu-ponto { flex: none; width: 12px; height: 12px; margin: 0 2px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
-.menu-ponto.st-ausente { background: var(--aviso); } .menu-ponto.st-ocupado { background: linear-gradient(#fff, #fff) center / 6px 2px no-repeat, #e5473b; } .menu-ponto.st-offline { background: #8a9ba8; }
+.menu-ponto.st-ausente { background: var(--aviso); } .menu-ponto.st-ocupado { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='4.5' y='8' width='11' height='4' rx='2' fill='%23fff'/%3E%3C/svg%3E") center / 100% 100% no-repeat, #e5473b; } .menu-ponto.st-offline { background: #8a9ba8; }
 
 /* ---------- (0.8.0) a dica que segue o mouse enquanto você segura uma peça ---------- */
 .ar-dica { position: fixed; z-index: 3; display: flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 20px; font-size: 12.5px; font-weight: 700; white-space: nowrap; pointer-events: none;
@@ -3224,7 +3224,7 @@ canvas.pelicula { display: block; }
 .st-dica > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .st-dica .st-ic { width: 14px; height: 14px; }
 .st-dica .st-ic.st-ausente { background: var(--aviso); } .st-dica .st-ic.st-offline, .st-dica .st-ic.st-invisivel { background: #8a9ba8; }
-.st-dica .st-ic.st-ocupado { background: linear-gradient(#fff, #fff) center / 55% 22% no-repeat, #e5473b; }
+.st-dica .st-ic.st-ocupado { background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='4.5' y='8' width='11' height='4' rx='2' fill='%23fff'/%3E%3C/svg%3E") center / 100% 100% no-repeat, #e5473b; }
 /* (0.8.6) visto por último no perfil */
 .perfil-visto { display: flex; align-items: center; justify-content: center; gap: 6px; margin: 10px 0 -2px; }
 /* (0.8.6) cartãozinho das mensagens de outras conversas, embaixo do nome da conversa aberta */

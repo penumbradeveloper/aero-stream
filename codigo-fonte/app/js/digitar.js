@@ -251,11 +251,20 @@
   }, true);
   document.addEventListener('keyup', (e) => { presos.delete(e.code || e.key); }, true);
   window.addEventListener('blur', () => presos.clear());
+  // (1.0.10) o teclado do celular com sugestões manda as LETRAS como "composição" (insertCompositionText, com a palavra inteira até ali)
+  // e só a vírgula e o espaço como texto comum; antes só esses tocavam. Na composição, a palavra crescer é uma tecla e encolher é apagar
+  let compAntes = -1;
+  document.addEventListener('compositionstart', () => { compAntes = 0; }, true);
+  document.addEventListener('compositionend', () => { compAntes = -1; }, true);
   document.addEventListener('input', (e) => {
     if (performance.now() > virtualAte || !e.inputType) return;
     const tema = temaAtual(); if (!tema || !editavel(e.target)) return;
     const it = e.inputType;
-    const tipo = it.startsWith('delete') ? 'apagar' : it === 'insertLineBreak' || it === 'insertParagraph' ? 'enter' : it === 'insertText' ? (e.data === ' ' ? 'espaco' : 'normal') : null;
+    let tipo = it.startsWith('delete') ? 'apagar' : it === 'insertLineBreak' || it === 'insertParagraph' ? 'enter' : it === 'insertText' ? (e.data === ' ' ? 'espaco' : 'normal') : null;
+    if (it === 'insertCompositionText') {
+      const n = (e.data || '').length, antes = compAntes < 0 ? 0 : compAntes; compAntes = n;
+      tipo = n > antes ? (/\s$/.test(e.data || '') ? 'espaco' : 'normal') : n < antes ? 'apagar' : null; // mesmo tamanho = a sugestão trocou a palavra: não é tecla
+    }
     if (tipo) tocar(tema, tipo);
   }, true);
 

@@ -1310,6 +1310,24 @@
   // transmissões (som das telas) têm barramentos separados: dá para baixar o jogo do amigo sem perder a conversa.
   S.volume = 1;
   const g100 = (v) => A.limitar(v, 0, 200) / 100;
+  // (1.0.10) ANDROID: a voz dos outros toca pelo elemento de áudio comum (o caminho do WebRTC que todo app de chamada usa no Android).
+  // Pelo Web Audio ela ficava muda em alguns celulares (Samsung, Android 16): nem viva-voz nem ouvido. O Web Audio fica só medindo
+  // (quem está falando) e o volume vai no próprio elemento: o volume geral x vozes/transmissões x o da pessoa, até 100%
+  S.porElemento = !!(A.plat && A.plat.android);
+  const elsAndroid = new Set();
+  const volEl = (x) => { const v = A.limitar(x.v * S.volume * g100(x.tela ? A.cfg.v.audio.trans : A.cfg.v.audio.voz), 0, 1); x.el.volume = v; x.el.muted = v <= 0; };
+  const atualizarEls = () => elsAndroid.forEach(volEl);
+  let destravarEls = null;
+  const tocarEl = (el) => { const p = el.play(); if (p && p.catch) p.catch(() => { if (destravarEls) return; destravarEls = () => { document.removeEventListener('pointerdown', destravarEls, true); destravarEls = null; elsAndroid.forEach((x) => x.el.paused && x.el.play().catch(() => {})); }; document.addEventListener('pointerdown', destravarEls, true); }); };
+  // um "ganho" de mentira com a mesma cara do GainNode (gain.value, connect, disconnect), para o resto do código não mudar
+  function somElemento(stream, tela) {
+    const x = { el: new Audio(), v: 1, tela: !!tela };
+    x.el.autoplay = true; x.el.setAttribute('playsinline', ''); x.el.srcObject = stream; elsAndroid.add(x); volEl(x); tocarEl(x.el);
+    x.gain = { gain: { get value() { return x.v; }, set value(n) { x.v = +n || 0; volEl(x); } }, connect() {}, disconnect() {} };
+    x.parar = () => { elsAndroid.delete(x); try { x.el.pause(); x.el.srcObject = null; } catch (e) { /* ok */ } };
+    return x;
+  }
+  S._elsAndroid = () => [...elsAndroid].map((x) => ({ parado: x.el.paused, mudo: x.el.muted, vol: +x.el.volume.toFixed(3), vivo: !!(x.el.srcObject && x.el.srcObject.getAudioTracks().some((t) => t.readyState === 'live')) })); // para os testes
   const ctxAudio = () => {
     const c = A.som.destravar() || A.som.ctx;
     if (!c) return null;
@@ -1343,15 +1361,16 @@
     if (r.gain || !r.stream.getAudioTracks().length) return;
     const c = ctxAudio(); if (!c) return;
     try {
-      r.fonte = c.createMediaStreamSource(r.stream); r.gain = c.createGain();
-      r.fonte.connect(r.gain); r.gain.connect(r.tela || r.somTela ? S.busTrans : S.busVoz);
+      r.fonte = c.createMediaStreamSource(r.stream);
+      if (S.porElemento) { const x = somElemento(r.stream, r.tela || r.somTela); r.gain = x.gain; r.chamariz = x.el; r.pararEl = x.parar; } // (1.0.10) Android
+      else { r.gain = c.createGain(); r.fonte.connect(r.gain); r.gain.connect(r.tela || r.somTela ? S.busTrans : S.busVoz); }
       if (!r.tela && !r.somTela) { r.medidor = c.createAnalyser(); r.medidor.fftSize = 2048; r.fonte.connect(r.medidor); } // nível do microfone de cada pessoa (antes do volume que você escolheu)
       // o Chrome só entrega o áudio de uma stream remota ao Web Audio se um elemento de mídia também a consome
-      r.chamariz = new Audio(); r.chamariz.srcObject = r.stream; r.chamariz.muted = true; r.chamariz.play().catch(() => {});
+      if (!S.porElemento) { r.chamariz = new Audio(); r.chamariz.srcObject = r.stream; r.chamariz.muted = true; r.chamariz.play().catch(() => {}); }
     } catch (e) { A.log.aviso('audio', e); }
     atualizarGanhos();
   }
-  function desligarAudio(r) { try { r.fonte && r.fonte.disconnect(); r.gain && r.gain.disconnect(); r.medidor = null; r.chamariz && (r.chamariz.srcObject = null); } catch (e) { /* ok */ } r.gain = null; }
+  function desligarAudio(r) { try { r.fonte && r.fonte.disconnect(); r.gain && r.gain.disconnect(); r.medidor = null; r.chamariz && (r.chamariz.srcObject = null); if (r.pararEl) { r.pararEl(); r.pararEl = null; } } catch (e) { /* ok */ } r.gain = null; }
   function atualizarGanhos() {
     for (const r of S.remotas.values()) {
       if (!r.gain) continue;
@@ -1360,9 +1379,9 @@
       r.gain.gain.value = mudo ? 0 : r.tela || r.somTela ? 1 : S.volumePessoa(r.peerId) / 100;
     }
   }
-  S.definirVolume = (v) => { S.volume = A.limitar(v, 0, 1); if (S.saida) S.saida.gain.value = S.volume; };
-  S.definirVolumeVoz = (v) => { A.cfg.v.audio.voz = A.limitar(v, 0, 200); ctxAudio(); if (S.busVoz) S.busVoz.gain.value = g100(A.cfg.v.audio.voz); A.cfg.salvar(); };
-  S.definirVolumeTrans = (v) => { A.cfg.v.audio.trans = A.limitar(v, 0, 200); ctxAudio(); if (S.busTrans) S.busTrans.gain.value = g100(A.cfg.v.audio.trans); A.cfg.salvar(); };
+  S.definirVolume = (v) => { S.volume = A.limitar(v, 0, 1); if (S.saida) S.saida.gain.value = S.volume; atualizarEls(); };
+  S.definirVolumeVoz = (v) => { A.cfg.v.audio.voz = A.limitar(v, 0, 200); ctxAudio(); if (S.busVoz) S.busVoz.gain.value = g100(A.cfg.v.audio.voz); atualizarEls(); A.cfg.salvar(); };
+  S.definirVolumeTrans = (v) => { A.cfg.v.audio.trans = A.limitar(v, 0, 200); ctxAudio(); if (S.busTrans) S.busTrans.gain.value = g100(A.cfg.v.audio.trans); atualizarEls(); A.cfg.salvar(); };
   S.saidaSuportada = () => !!((window.AudioContext && AudioContext.prototype.setSinkId) || (window.HTMLMediaElement && HTMLMediaElement.prototype.setSinkId));
   S.definirSaida = async (id) => {
     A.cfg.v.audio.saida = id || ''; A.cfg.salvar();
@@ -1391,15 +1410,16 @@
   S.audioExterno = (stream, { tela = false, codigo = '' } = {}) => {
     const c = ctxAudio(); if (!c || !stream.getAudioTracks().length) return null;
     try {
-      const fonte = c.createMediaStreamSource(stream), gain = c.createGain(), medidor = c.createAnalyser();
-      medidor.fftSize = 512; fonte.connect(gain); fonte.connect(medidor); gain.connect(tela ? S.busTrans : S.busVoz);
-      const chamariz = new Audio(); chamariz.srcObject = stream; chamariz.muted = true; chamariz.play().catch(() => {}); // o Chrome só solta o áudio remoto com um elemento consumindo
+      const fonte = c.createMediaStreamSource(stream), medidor = c.createAnalyser(), x = S.porElemento ? somElemento(stream, tela) : null; // (1.0.10) Android: pelo elemento
+      const gain = x ? x.gain : c.createGain();
+      medidor.fftSize = 512; fonte.connect(medidor); if (!x) { fonte.connect(gain); gain.connect(tela ? S.busTrans : S.busVoz); }
+      const chamariz = x ? x.el : new Audio(); if (!x) { chamariz.srcObject = stream; chamariz.muted = true; chamariz.play().catch(() => {}); } // o Chrome só solta o áudio remoto com um elemento consumindo
       const k = 'cod:' + codigo, vozes = A.cfg.v.audio.vozes || {};
       gain.gain.value = tela || !codigo || vozes[k] == null ? 1 : A.limitar(vozes[k], 0, 200) / 100;
       return {
         medidor, gain,
         volume: (v) => { if (v == null) return Math.round(gain.gain.value * 100); gain.gain.value = A.limitar(v, 0, 200) / 100; if (codigo && !tela) { A.cfg.v.audio.vozes = A.cfg.v.audio.vozes || {}; A.cfg.v.audio.vozes[k] = Math.round(v); A.cfg.salvar(); } },
-        parar: () => { try { fonte.disconnect(); gain.disconnect(); } catch (e) { /* ok */ } chamariz.srcObject = null; },
+        parar: () => { try { fonte.disconnect(); gain.disconnect(); } catch (e) { /* ok */ } if (x) x.parar(); else chamariz.srcObject = null; },
       };
     } catch (e) { A.log.aviso('audio externo', e); return null; }
   };

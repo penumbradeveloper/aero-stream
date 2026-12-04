@@ -1116,7 +1116,23 @@
   // quando o microfone reabre, então aplica de novo logo depois de entrar
   function vivaPlugin() { const N = A.plat.apk && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.AeroNotif; return N && N.vivaVoz ? N : null; }
   function vivaLigado() { return A.cfg.v.vivaVoz !== false; }
-  function vivaAplicar(on, fim) { const N = vivaPlugin(); if (!N) return; try { Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim })).catch(() => {}); } catch (e) { /* ok */ } }
+  // (1.0.10) o viva-voz ainda ficava mudo em alguns celulares (Samsung, Android 16): o log da chamada guarda o estado do som do aparelho
+  // (modo, saída, volumes) e o do app (motor de som, nível que está saindo) toda vez que muda, para achar a causa pelo relatório
+  let vivaUlt = '';
+  const DISP = { 1: 'ouvido', 2: 'alto-falante', 3: 'fone com fio', 4: 'fone com fio', 7: 'bluetooth', 22: 'fone usb', 26: 'bluetooth le' };
+  function vivaLog(r, on) {
+    if (!r || !ch) return;
+    const c = A.som.ctx, s = S();
+    // o nível da voz que chega de cada pessoa (no Android ela toca pelo elemento de áudio, fora da saída do Web Audio)
+    let nivel = 0;
+    for (const par of ch.pares.values()) for (const so of Object.values(par.som || {})) { const m = so && so.medidor; if (!m) continue; const d = new Uint8Array(m.fftSize); m.getByteTimeDomainData(d); let q = 0; for (const v of d) { const x = (v - 128) / 128; q += x * x; } nivel = Math.max(nivel, Math.sqrt(q / d.length)); }
+    const txt = 'viva-voz ' + (on ? 'ligado' : 'desligado') + (r.ok === false ? ' (o aparelho recusou)' : '') + ' | modo ' + (r.modo == null ? '?' : r.modo) + ' | saída ' + (r.disp == null ? (r.falante ? 'alto-falante' : '?') : DISP[r.disp] || ('tipo ' + r.disp)) + (r.fone ? ' | fone conectado' : '')
+      + (r.maxVoz ? ' | volume da chamada ' + r.volVoz + '/' + r.maxVoz : '') + (r.maxMidia ? ' | volume de mídia ' + r.volMidia + '/' + r.maxMidia : '')
+      + ' | som do app ' + (c ? c.state : 'sem motor') + (s && s.volume != null ? ' vol ' + Math.round(s.volume * 100) + '%' : '') + (s && s.porElemento ? ' pelo elemento' : '') + (nivel > 0.002 ? ' | chegando voz' : ' | sem voz chegando');
+    const chave = txt.replace(/ \| chegando voz| \| sem voz chegando/, '');
+    if (chave !== vivaUlt) { vivaUlt = chave; A.log.info(txt); }
+  }
+  function vivaAplicar(on, fim) { const N = vivaPlugin(); if (!N) return; try { Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim })).then((r) => { if (!fim) vivaLog(r, on); else vivaUlt = ''; }).catch(() => {}); } catch (e) { /* ok */ } }
   CH.vivaVoz = (on) => {
     A.cfg.v.vivaVoz = !!on; A.cfg.salvar();
     if (ch) vivaAplicar(on);

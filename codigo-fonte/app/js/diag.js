@@ -34,6 +34,13 @@
       add('Hub', A.hub.pronto ? 'conectado' : 'desconectado');
       add('Tela', `${screen.width}x${screen.height} @${devicePixelRatio}x, janela ${innerWidth}x${innerHeight}${innerHeight >= screen.height * 0.97 ? ' (tela cheia)' : ''}`);
       add('CPU/Mem', `${navigator.hardwareConcurrency || '?'} núcleos / ${navigator.deviceMemory || '?'} GB`);
+      // (1.0.10) o APK: a interface vem do site, mas a parte do celular (viva-voz, notificações) só muda reinstalando o APK. Mostra a versão
+      // instalada e se ela já tem o viva-voz (o botão some quando o APK é antigo)
+      if (A.plat.apk) {
+        const P = (window.Capacitor && window.Capacitor.Plugins) || {}, N = P.AeroNotif;
+        let info = null; try { if (P.App && P.App.getInfo) info = await Promise.race([P.App.getInfo(), new Promise((r) => setTimeout(() => r(null), 1500))]); } catch (e) { /* ok */ }
+        add('APK instalado', (info ? 'v' + info.version + ' (' + info.build + ')' : 'versão desconhecida') + ' | viva-voz ' + (N && N.vivaVoz ? 'sim' : 'não (APK antigo)') + ' | chamada em segundo plano ' + (N && N.emChamada ? 'sim' : 'não'));
+      }
       if (A.plat.desktop && window.aero.diagnostico) { try { add('App do PC', JSON.stringify(await window.aero.diagnostico())); } catch (e) { add('App do PC', 'erro: ' + e.message); } }
       if (A.gpu) {
         const r = A.gpu.resultado;

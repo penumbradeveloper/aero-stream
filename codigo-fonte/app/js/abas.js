@@ -1101,6 +1101,18 @@
               A.cfg.v.atualizar.teste = v; A.cfg.salvar();
               if (v) verificar(); else if (A.sistema.sairDoTeste) A.sistema.sairDoTeste();
             }), T('Você recebe as versões novas do Aero antes de todo mundo, com a mesma conta, os mesmos amigos e as mesmas conversas. Podem ter bugs: conte pelo Feedback. Se o canal de teste sair do ar ou a versão de teste não abrir, o Aero volta sozinho para a versão normal.', 'You get new app versions before everyone else, with the same account, friends and chats. They may have bugs: tell us through Feedback. If the test channel goes down or the test version does not open, Aero goes back to the regular version by itself.')) : null,
+            // (1.0.10) app do celular: o que é do Android só muda instalando o app novo (por cima, sem perder nada)
+            A.plat.apk && A.sistema && A.sistema.apkInfo ? (() => {
+              const st = h('span', { class: 'suave peq' }, T('App do celular: conferindo...', 'Phone app: checking...'));
+              const bt = U.btn(T('Instalar o app novo', 'Install the new app'), { icone: 'download', tipo: 'sec', peq: true, onclick: () => A.sistema.instalarApk() });
+              bt.hidden = true;
+              A.sistema.apkInfo().then((i) => {
+                if (!i) return;
+                st.textContent = T('App do celular: ', 'Phone app: ') + (i.versao ? 'v' + i.versao : '?') + (i.antigo ? T(' (tem um mais novo)', ' (a newer one is out)') : T(' (em dia)', ' (up to date)'));
+                bt.hidden = !i.antigo;
+              }).catch(() => {});
+              return h('div', { class: 'linha', estilo: { 'flex-wrap': 'wrap', gap: '10px', 'align-items': 'center' } }, bt, st);
+            })() : null,
             h('div', { class: 'linha', estilo: { 'flex-wrap': 'wrap', gap: '10px' } }, U.btn(T('Verificar atualização', 'Check for updates'), { icone: 'atualizar', tipo: 'sec', peq: true, onclick: verificar }),
               A.novidades && A.novidades.tem() ? U.btn(T('Novidades', 'What\'s new'), { icone: 'estrela', tipo: 'sec', peq: true, onclick: () => A.novidades.abrir() }) : null, A.admin && A.admin.notas ? U.btn(T('Notas do desenvolvedor', 'Developer notes'), { icone: 'sino', tipo: 'sec', peq: true, onclick: () => A.admin.notas() }) : null, est)); // (0.8.3) o que cada versão trouxe
         })()),

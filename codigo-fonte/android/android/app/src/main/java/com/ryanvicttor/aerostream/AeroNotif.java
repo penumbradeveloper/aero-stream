@@ -68,6 +68,9 @@ public class AeroNotif extends Plugin {
         getContext().getSharedPreferences(AeroPushJob.PREFS, Context.MODE_PRIVATE).edit().putLong("fundo", 0).apply();
         AeroPushAlarme.cancelar(getContext());
         AeroPushJob.avisarFundo(getContext(), false);
+        // (1.0.10) voltou da tela "instalar apps desconhecidos": se a pessoa permitiu, a atualização continua sozinha
+        PluginCall c = apkEsperando;
+        if (c != null) { apkEsperando = null; if (podeInstalar()) baixarApk(c); else { c.setKeepAlive(false); c.reject("cancelado"); try { getBridge().releaseCall(c); } catch (Exception e) { /* ok */ } } }
     }
 
     // (0.9.2) saiu do app: começa a perguntar ao servidor por mensagem nova (o app no fundo é congelado pelo Android logo depois)
@@ -137,6 +140,7 @@ public class AeroNotif extends Plugin {
         try {
             if (fim) {
                 if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice(); else am.setSpeakerphoneOn(false);
+                if (am.getMode() == AudioManager.MODE_IN_COMMUNICATION) am.setMode(AudioManager.MODE_NORMAL); // (1.0.10) saiu da chamada: o som do celular volta ao normal (antes ficava no modo de chamada)
             } else {
                 if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) am.setMode(AudioManager.MODE_IN_COMMUNICATION);
                 if (Build.VERSION.SDK_INT >= 31) {
@@ -151,7 +155,15 @@ public class AeroNotif extends Plugin {
                 } else am.setSpeakerphoneOn(on);
             }
         } catch (Exception e) { ok = false; }
-        r.put("ok", ok); r.put("fone", fone); call.resolve(r);
+        r.put("ok", ok); r.put("fone", fone);
+        // (1.0.10) para o log da chamada: como o som do aparelho está agora (sem nada da conta, só o estado do som)
+        try {
+            r.put("modo", am.getMode()); r.put("falante", am.isSpeakerphoneOn());
+            if (Build.VERSION.SDK_INT >= 31) { AudioDeviceInfo d = am.getCommunicationDevice(); r.put("disp", d == null ? -1 : d.getType()); }
+            r.put("volVoz", am.getStreamVolume(AudioManager.STREAM_VOICE_CALL)); r.put("maxVoz", am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL));
+            r.put("volMidia", am.getStreamVolume(AudioManager.STREAM_MUSIC)); r.put("maxMidia", am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+        } catch (Exception e) { /* ok */ }
+        call.resolve(r);
     }
 
     @PluginMethod
@@ -383,6 +395,76 @@ public class AeroNotif extends Plugin {
                 }
                 call.resolve();
             } catch (Exception e) { call.reject(String.valueOf(e.getMessage())); }
+        }).start();
+    }
+
+    // (1.0.10) atualizar o próprio app do celular: baixa o APK oficial mais novo e abre o instalador do Android por cima (mesma assinatura,
+    // os dados ficam). O endereço é fixo aqui dentro: a interface só pede "atualiza", nunca diz de onde baixar
+    private static final String APK_URL = "https://github.com/penumbradeveloper/aero-stream/releases/latest/download/AeroStream-Android.apk";
+    private static volatile boolean baixandoApk = false;
+    private PluginCall apkEsperando = null;
+
+    private boolean podeInstalar() {
+        return Build.VERSION.SDK_INT < 26 || getContext().getPackageManager().canRequestPackageInstalls();
+    }
+
+    @PluginMethod
+    public void atualizarApk(PluginCall call) {
+        if (baixandoApk) { call.reject("baixando"); return; }
+        if (!podeInstalar()) {
+            // Android 8+: a primeira vez, a pessoa permite o Aero instalar atualizações; ao voltar, continua sozinho (handleOnResume)
+            if (apkEsperando != null) apkEsperando.reject("cancelado");
+            apkEsperando = call; call.setKeepAlive(true);
+            try {
+                Intent i = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + getContext().getPackageName()));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+                JSObject r = new JSObject(); r.put("etapa", "permitir"); notifyListeners("apk", r);
+            } catch (Exception e) { apkEsperando = null; call.setKeepAlive(false); call.reject("sem-permissao"); }
+            return;
+        }
+        baixarApk(call);
+    }
+
+    private void baixarApk(PluginCall call) {
+        baixandoApk = true;
+        if (call.isKeptAlive()) { call.setKeepAlive(false); try { getBridge().releaseCall(call); } catch (Exception e) { /* ok */ } }
+        new Thread(() -> {
+            File dir = new File(getContext().getCacheDir(), "apk"), f = new File(dir, "aero.apk");
+            try {
+                if (!dir.exists()) dir.mkdirs();
+                if (f.exists()) f.delete();
+                HttpURLConnection con = null; URL u = new URL(APK_URL);
+                for (int i = 0; i < 6; i++) { // o GitHub manda para o arquivo em outro endereço (sempre https)
+                    con = (HttpURLConnection) u.openConnection(); con.setInstanceFollowRedirects(false); con.setConnectTimeout(20000); con.setReadTimeout(30000);
+                    int st = con.getResponseCode();
+                    if (st >= 300 && st < 400) { String loc = con.getHeaderField("Location"); con.disconnect(); u = new URL(u, loc); if (!"https".equals(u.getProtocol())) throw new Exception("endereco"); continue; }
+                    if (st != 200) throw new Exception("http " + st);
+                    break;
+                }
+                long total = con.getContentLengthLong(), feito = 0; int ultimo = -1;
+                try (InputStream in = con.getInputStream(); FileOutputStream o = new FileOutputStream(f)) {
+                    byte[] b = new byte[65536]; int n;
+                    while ((n = in.read(b)) > 0) {
+                        o.write(b, 0, n); feito += n;
+                        int p = total > 0 ? (int) (feito * 100 / total) : -1;
+                        if (p != ultimo && (p - ultimo >= 2 || p == 100)) { ultimo = p; JSObject r = new JSObject(); r.put("etapa", "baixando"); r.put("p", p); notifyListeners("apk", r); }
+                    }
+                }
+                con.disconnect();
+                // confere: é o Aero, e é mais novo que o instalado (o Android ainda confere a assinatura ao instalar)
+                PackageManager pm = getContext().getPackageManager();
+                android.content.pm.PackageInfo novo = pm.getPackageArchiveInfo(f.getAbsolutePath(), 0), atual = pm.getPackageInfo(getContext().getPackageName(), 0);
+                if (novo == null || !getContext().getPackageName().equals(novo.packageName)) throw new Exception("arquivo");
+                long vn = Build.VERSION.SDK_INT >= 28 ? novo.getLongVersionCode() : novo.versionCode, va = Build.VERSION.SDK_INT >= 28 ? atual.getLongVersionCode() : atual.versionCode;
+                if (vn <= va) { f.delete(); baixandoApk = false; JSObject r = new JSObject(); r.put("igual", true); r.put("versao", novo.versionName); call.resolve(r); return; }
+                Uri uri = androidx.core.content.FileProvider.getUriForFile(getContext(), getContext().getPackageName() + ".fileprovider", f);
+                Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(i);
+                baixandoApk = false;
+                JSObject r = new JSObject(); r.put("instalando", true); r.put("versao", novo.versionName); call.resolve(r);
+            } catch (Exception e) { baixandoApk = false; f.delete(); call.reject(String.valueOf(e.getMessage())); }
         }).start();
     }
 }

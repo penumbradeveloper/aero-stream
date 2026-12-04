@@ -97,6 +97,68 @@
   }
   const auto = () => !A.cfg.v.atualizar || A.cfg.v.atualizar.auto !== false;
 
+  // ---------- (1.0.10) app do celular (APK) ----------
+  // A interface do celular vem do servidor e se atualiza sozinha, mas o que é do Android (alto-falante, chamada no fundo, avisos...) só muda
+  // com o app instalado novo. APK_MIN é o app que esta interface precisa: sobe só quando o código do Android muda. Com o app novo, ele mesmo
+  // baixa o APK oficial e abre o instalador; nos antigos (sem o atualizador), "Instalar" já começa o download do APK mais novo. Os dois
+  // instalam POR CIMA (mesma assinatura): conversas, conta e configurações continuam
+  const APK_MIN = 680;
+  const APK_URL = 'https://github.com/penumbradeveloper/aero-stream/releases/latest/download/AeroStream-Android.apk';
+  const plug = () => (window.Capacitor && window.Capacitor.Plugins) || {};
+  async function apkInfo() {
+    if (!A.plat.apk) return null;
+    const P = plug(), N = P.AeroNotif; let build = 0, versao = '';
+    try { if (P.App && P.App.getInfo) { const i = await Promise.race([P.App.getInfo(), new Promise((r) => setTimeout(() => r(null), 1500))]); if (i) { build = parseInt(i.build, 10) || 0; versao = i.version || ''; } } } catch (e) { /* app antigo */ }
+    const atualizador = !!(N && N.atualizarApk);
+    return { build, versao, atualizador, antigo: !atualizador || build < APK_MIN };
+  }
+  let instalandoApk = false;
+  async function instalarApk() {
+    const N = plug().AeroNotif;
+    if (!N || !N.atualizarApk) {
+      // app antigo: o download do APK mais novo começa direto (o Android abre fora do app); depois é só tocar em Instalar
+      window.open(APK_URL, '_blank', 'noopener');
+      U().toast(T('Baixando o app novo... Quando terminar, toque no aviso do download e em Instalar. Suas conversas e configurações continuam.', 'Downloading the new app... When it finishes, tap the download notification and Install. Your chats and settings stay.'), { ms: 12000 });
+      return;
+    }
+    if (instalandoApk) return; instalandoApk = true;
+    const tx = h('span', {}, T('Preparando o app novo...', 'Preparing the new app...'));
+    const t = U().toast(tx, { ms: 0 });
+    let ouvinte = null;
+    try {
+      ouvinte = await N.addListener('apk', (e) => {
+        if (e && e.etapa === 'permitir') tx.textContent = T('Permita o Aero instalar atualizações e volte: o download começa sozinho.', 'Allow Aero to install updates and come back: the download starts by itself.');
+        else if (e && e.etapa === 'baixando') tx.textContent = T('Baixando o app novo', 'Downloading the new app') + (e.p >= 0 ? ' (' + e.p + '%)' : '...');
+      });
+    } catch (e) { ouvinte = null; }
+    try {
+      const r = await N.atualizarApk();
+      t.fechar();
+      if (r && r.igual) U().toast(T('Você já tem o app mais novo do celular.', 'You already have the newest phone app.'), { tipo: 'ok' });
+      else U().toast(T('Toque em Instalar (ou Atualizar). Suas conversas e configurações continuam.', 'Tap Install (or Update). Your chats and settings stay.'), { ms: 9000 });
+    } catch (e) {
+      t.fechar(); const m = String((e && e.message) || e);
+      A.log.aviso('atualizar o app do celular', m);
+      if (!/cancelado/.test(m)) U().toast(T('Não consegui baixar o app novo agora. Tente de novo daqui a pouco.', 'Could not download the new app now. Try again in a moment.'), { tipo: 'erro', ms: 7000 });
+    } finally { instalandoApk = false; try { if (ouvinte && ouvinte.remove) ouvinte.remove(); } catch (e) { /* ok */ } }
+  }
+  // ao abrir: app do celular velho demais para esta interface -> pergunta (uma vez por dia, nunca no meio de uma sala)
+  async function conferirApk() {
+    const i = await apkInfo(); if (!i || !i.antigo) return;
+    let ate = 0; try { ate = +localStorage.getItem('aero-apk-depois') || 0; } catch (e) { /* ok */ }
+    if (Date.now() < ate || perguntando) return;
+    quandoSairDaSala(async () => {
+      perguntando = true;
+      const sim = await U().confirmar(h('div', { class: 'col', estilo: { gap: '8px' } },
+        h('p', { estilo: { margin: 0, 'font-size': '17px' } }, T('Tem um app novo do Aero para o celular.', 'There is a new Aero phone app.')),
+        h('p', { class: 'peq suave', estilo: { margin: 0 } }, T('Ele traz correções que só chegam instalando (som da chamada, avisos e mais). Toque em Instalar: o app novo entra por cima deste, sem perder conversas nem configurações.', 'It brings fixes that only arrive by installing (call sound, notifications and more). Tap Install: the new app goes over this one, keeping your chats and settings.'))),
+      { titulo: T('Atualizar o app do celular', 'Update the phone app'), sim: T('Instalar', 'Install'), nao: T('Depois', 'Later') });
+      perguntando = false;
+      if (sim) instalarApk();
+      else try { localStorage.setItem('aero-apk-depois', String(Date.now() + 86400000)); } catch (e) { /* ok */ }
+    });
+  }
+
   // ---------- bug do kernel (VCE 3) ----------
   const D = (A.driver = { estado: null, preparando: false, progresso: null });
   D.perigo = () => !!(D.estado && D.estado.temBug && !D.estado.corrigido);
@@ -165,12 +227,13 @@
       setInterval(() => { if (auto() && !document.hidden) verificarAtualizacao(); }, 60000); // (0.5.9-6) a cada minuto
       addEventListener('online', () => setTimeout(() => auto() && verificarAtualizacao(), 3000));
       if (desktop() && window.aero.vce3) setTimeout(() => verificarDriver({ silencioso: false }), 9000);
+      if (A.plat.apk) setTimeout(() => { conferirApk().catch(() => {}); }, 8000);
       // (1.0.2) site/celular com as versões de teste ligadas: ao abrir em /app/ (o celular sempre abre lá), vai direto para a de teste se ela
       // for mais nova. Sem perguntar: quem ligou já escolheu, e o app acabou de abrir
       if (testeWeb() && !emTeste()) Promise.all([lerVersao(location.origin + '/versao.json'), lerVersao(location.origin + '/teste/versao.json')])
         .then(([p, t]) => { if (p && t && novaMaior(t, p) && novaMaior(t, A.versao) && !naSala()) irPara('/teste/app/'); });
     },
-    verificarAtualizacao, ultimaVerificacao: () => ultima,
+    verificarAtualizacao, ultimaVerificacao: () => ultima, apkInfo, instalarApk, conferirApk,
     podeTeste, testeLigado, temCanalTeste: () => desktop() || web(),
     // (1.0.2) desligou as versões de teste: se a que está rodando veio do canal de teste e é mais nova que a normal, oferece voltar já
     async sairDoTeste() {

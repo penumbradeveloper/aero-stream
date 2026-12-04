@@ -393,6 +393,7 @@ export class Admin {
     if (rota === 'admin/feedbacks' && M === 'GET') return this.listar('fb:');
     if (rota === 'admin/feedbacks-novos' && M === 'GET') return resposta(await this.fbNovos()); // (0.8.3) as bolinhas do desenvolvedor
     if (rota === 'admin/feedback/responder') return this.responder('fb:', b, false);
+    if (rota === 'admin/feedback/apagar-resposta') return this.apagarResposta('fb:', b); // (1.0.10) apagar a resposta que foi para a pessoa
     if (rota === 'admin/feedback/lido') { const k = 'fb:' + String(b.id || ''), f = await this.get(k); if (!f) return erro('Feedback não encontrado.', 404); f.lido = b.lido !== false; await this.st.put(k, f); this.equipeMudou(); await this.fbNovos(false); return resposta({ ok: true }); }
     if (rota === 'admin/feedback/apagar') { const k = 'fb:' + String(b.id || ''), f = await this.get(k); if (f) await this.apagarAnexosFb(f.anexos); await this.st.delete(k); this.equipeMudou(); await this.fbNovos(false); return resposta({ ok: true }); }
     // (0.8.3) limpar os já lidos: todos ou só os de uma pessoa (de: o id interno que veio na lista). Ficam só os não lidos
@@ -461,6 +462,24 @@ export class Admin {
     const m = await this.st.list({ prefix: prefixo, limit: 500 });
     const lista = [...m.values()].sort((a, b) => b.t - a.t);
     return resposta({ itens: lista });
+  }
+  // (1.0.10) apagar a resposta mandada: sai do feedback e do app da pessoa (se ela ainda não fechou o aviso, ele some na hora em todos os
+  // aparelhos dela). Vale para todas as respostas mandadas a esse feedback, não só a última
+  async apagarResposta(prefixo, b) {
+    const k = prefixo + String(b.id || ''), r = await this.get(k);
+    if (!r) return erro('Não encontrado.', 404);
+    delete r.resposta; r.estado = prefixo === 'fb:' ? 'aberto' : 'aberta';
+    await this.st.put(k, r);
+    const c = r.de && (await this.get('c:' + r.de));
+    if (c) {
+      const ids = (c.avisos || []).filter((a) => a.ref === k).map((a) => a.id);
+      if (ids.length) {
+        c.avisos = c.avisos.filter((a) => a.ref !== k); await this.st.put('c:' + c.id, c);
+        for (const ws of this.hub.ctx.getWebSockets('c:' + c.id)) { try { ws.send(JSON.stringify({ tipo: 'aviso-lido', ids })); } catch (_) { /* ok */ } }
+      }
+    }
+    this.equipeMudou();
+    return resposta({ ok: true, item: r });
   }
   async responder(prefixo, b, denuncia) {
     const k = prefixo + String(b.id || ''), r = await this.get(k);

@@ -561,7 +561,7 @@
     // PC mais fraco (ou com jogo/vídeo nas telas) a interface ficava sem vez e o app parecia congelado. Sem esses recursos, monta aqui como antes
     const fora = montarFora(subs, cw, ch, p);
     if (fora) {
-      const { saida, encerrar } = fora, vt = saida.getVideoTracks()[0];
+      const { saida, encerrar } = fora, vt = saida.getVideoTracks()[0]; vt._aeroLocal = true;
       try { vt.contentHint = A.cfg.v.host.modo === 'jogo' ? 'motion' : 'detail'; } catch (_) {}
       subs[0].st.getAudioTracks().forEach((t) => saida.addTrack(t));
       const fim = () => { encerrar(); parar(); };
@@ -579,7 +579,7 @@
     const desenhar = () => { const agora = performance.now(), tudo = agora - ultTudo > 500; if (tudo) ultTudo = agora; for (const x of subs) if ((tudo || x.novo || x.sempre) && x.v.readyState >= 2) { x.novo = false; try { cx.drawImage(x.v, x.x, x.y, x.w, x.h); } catch (_) {} } };
     const fps = Math.max(5, Math.min(60, p.fps || 30));
     const timer = setInterval(desenhar, Math.round(1000 / fps));
-    const saida = cv.captureStream(fps), vt = saida.getVideoTracks()[0];
+    const saida = cv.captureStream(fps), vt = saida.getVideoTracks()[0]; vt._aeroLocal = true;
     try { vt.contentHint = A.cfg.v.host.modo === 'jogo' ? 'motion' : 'detail'; } catch (_) {}
     subs[0].st.getAudioTracks().forEach((t) => saida.addTrack(t));
     const fim = () => { clearInterval(timer); parar(); };
@@ -599,6 +599,7 @@
     if (camera) { // chamada de vídeo do Aero Talk: a câmera vai pelo mesmo caminho da tela
       const p = preset || { larg: 1280, alt: 720, fps: 30 };
       const st = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: p.larg }, height: { ideal: p.alt }, frameRate: { ideal: p.fps } }, audio: false });
+      st.getVideoTracks().forEach((t) => { t._aeroLocal = true; });
       S.local.superficie = 'camera'; S.local.fonte = null; S.local.camera = true;
       return st;
     }
@@ -613,7 +614,10 @@
     // No app do PC fora do Windows o som NUNCA vem pela captura do Chromium (o app captura o som por aplicativo à parte). Pedir som aqui e o
     // Electron não entregar faz versões novas do Electron recusarem a captura inteira; então nem pede.
     const pcSemSomNaCaptura = desktop() && !/Windows/i.test(navigator.userAgent);
-    const som = audio && !pcSemSomNaCaptura ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: semAero(), channelCount: 2 } : false;
+    // (1.0.17) suppressLocalAudioPlayback SEMPRE desligado: ele não tira o som do Aero da transmissão (isso é o restrictOwnAudio, logo abaixo);
+    // ele CALA aqui o som que está sendo capturado. No navegador, quem compartilhava uma aba não ouvia o próprio vídeo, e com a tela inteira
+    // o Chrome do Windows capturava o sistema "com mudo" e a pessoa não ouvia mais nada, nem a chamada
+    const som = audio && !pcSemSomNaCaptura ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, channelCount: 2 } : false;
     const extras = { selfBrowserSurface: cfg.incluirApp ? 'include' : 'exclude', surfaceSwitching: 'include', systemAudio: som ? 'include' : 'exclude', windowAudio: som ? 'window' : 'exclude', restrictOwnAudio: cfg.semEco !== false, monitorTypeSurfaces: 'include' };
     const gdm = (o) => navigator.mediaDevices.getDisplayMedia(o);
     let stream;
@@ -639,7 +643,7 @@
       }
     }
     const vt = stream.getVideoTracks()[0];
-    fixarRitmo(vt, p);
+    fixarRitmo(vt, p); vt._aeroLocal = true; // (1.0.17) a minha tela (veja "prévia parada")
     const set = (vt.getSettings && vt.getSettings()) || {};
     S.local.superficie = set.displaySurface || (fonte ? supNome(fonte.tipo) : '') || '';
     S.local.fonte = fonte || null;
@@ -696,6 +700,18 @@
     v.play().catch(() => {});
   });
   S._chegaImagem = chegaImagem; // para os testes
+  // (1.0.17) PRÉVIA PARADA: com o app fora da frente (o jogo em tela cheia), a prévia da MINHA tela (e da minha câmera) não é desenhada. Ela
+  // fazia a janela inteira do Aero ser montada de novo a cada quadro, atrás do jogo, disputando a placa com ele, sem ninguém olhando. A
+  // transmissão não muda (ela lê a captura direto, não a prévia), e as telas dos amigos continuam andando (dá para assistir no 2º monitor)
+  const ehLocal = (v) => { const st = v.srcObject; if (!st || typeof st.getVideoTracks !== 'function') return false; return st.getVideoTracks().some((t) => t._aeroLocal || (A.kms && A.kms.ehTrilha && A.kms.ehTrilha(t))); };
+  S.previas = () => {
+    const frente = A.naFrente();
+    for (const v of document.querySelectorAll('video')) {
+      if (!frente) { if (!v.paused && ehLocal(v)) { v._previaParada = true; v.pause(); } }
+      else if (v._previaParada) { v._previaParada = false; v.play().catch(() => {}); }
+    }
+  };
+  A.evt.on('frente', () => S.previas()); addEventListener('blur', () => S.previas()); addEventListener('focus', () => S.previas());
   // a captura da tela (com o seletor do app do PC e o som por aplicativo) também serve às chamadas do Aero Talk
   S.capturarTela = capturarTela; S.prepararAudioTela = prepararAudio;
 
@@ -735,7 +751,7 @@
     const vt = stream.getVideoTracks()[0];
     vt.contentHint = 'motion'; // prioriza movimento fluido em vez de nitidez parada
     if (!S.local.kms) vt.addEventListener('ended', () => S.pararCompartilhar()); // (a captura direta avisa pelo "kms:fim" e volta para a normal)
-    S.local.tela = stream; S.local.modo = opts.modo === 'jogo' ? 'jogo' : 'tela'; S.local.preset = opts.preset || null;
+    S.local.tela = stream; S.local.modo = opts.modo === 'jogo' ? 'jogo' : 'tela'; S.local.preset = opts.preset || null; S.local.prioForte = false; S.local.prioRuim = 0;
     S.peers.forEach(adicionarLocais);
     if (desktop() && window.aero.gpu && window.aero.gpu.transmitindo) window.aero.gpu.transmitindo(true).catch(() => {}); // bilhete de segurança (veja main.js)
     enviar({ tipo: 'comp', ativo: true, modo: S.local.modo });
@@ -750,7 +766,7 @@
   S.compartilharChamada = async (opts) => {
     const modo = opts.modo === 'jogo' ? 'jogo' : 'tela', stream = await capturarImagem({ ...opts, modo });
     stream.getVideoTracks()[0].contentHint = 'motion';
-    S.local.tela = stream; S.local.modo = modo; S.local.preset = opts.preset || null; S.local.naChamada = true;
+    S.local.tela = stream; S.local.modo = modo; S.local.preset = opts.preset || null; S.local.naChamada = true; S.local.prioForte = false; S.local.prioRuim = 0;
     return stream;
   };
   S.pararChamada = () => {
@@ -1437,6 +1453,7 @@
 
   // ---------- estatísticas: ping, caminho, fps e taxa de cada conexão (a cada 1 s) ----------
   async function medirTudo() {
+    if (!A.naFrente()) S.previas(); // (1.0.17) uma prévia nova que apareceu com o app atrás do jogo também para
     let envio = null;
     if (S.local.kms && A.kms) A.kms.medir();
     for (const peer of todosPeers()) {
@@ -1561,6 +1578,18 @@
           const hist = S.local.capFpsHist || (S.local.capFpsHist = []); if (Date.now() - (S.local.capFpsEm || 0) > 900) { S.local.capFpsEm = Date.now(); hist.push(fonteV.framesPerSecond || 0); if (hist.length > 10) hist.shift(); }
           // (1.0.5) a captura só gera quadro novo quando a imagem muda: uma série a 24 fps ou uma janela parada entregam menos que o pedido, e isso
           // é normal (o aviso antigo falava em "jogo" até mostrando uma série)
+          // (1.0.17) PRIORIDADE FORTE só quando precisa: a transmissão começa leve (veja main.js); se o codificador ficar para trás da captura
+          // (a placa inteira com o jogo) ou, no modo Jogo, a captura cair para um terço do pedido, por 8 s seguidos, o processo da placa passa
+          // na frente do jogo como antes. Uma vez por transmissão (subir e descer de novo faria a imagem oscilar)
+          if (desktop() && !S.local.prioForte && window.aero.gpu && window.aero.gpu.transmitindo) {
+            const cap = fonteV.framesPerSecond || 0, sai = (env && env.framesPerSecond) || 0, quer = Math.min(cap, alvoDe(peer).fps || cap);
+            const ruim = (cap >= 10 && sai > 0 && sai < quer * 0.7) || (S.local.modo === 'jogo' && cap < alvoFps * 0.35);
+            S.local.prioRuim = ruim ? (S.local.prioRuim || 0) + 1 : 0;
+            if (S.local.prioRuim >= 8 * Math.max(1, todosPeers().length)) {
+              S.local.prioForte = true; A.log.info('transmissão perdendo quadros (captura ' + Math.round(cap) + ', enviado ' + Math.round(sai) + ' fps): prioridade forte na placa');
+              window.aero.gpu.transmitindo('forte').catch(() => {});
+            }
+          }
           if (S.local.capLenta === 5) A.log.info('captura entregou ' + Math.round(fonteV.framesPerSecond) + ' de ' + alvoFps + ' fps (' + fonteV.width + 'x' + fonteV.height + ', ' + (S.local.superficie || '?') + ') - normal com vídeo ou imagem parada; num jogo, a placa pode estar no limite');
         }
         if (!S.local.kms && fonteV && fonteV.height > 0 && (fonteV.height !== S.local.capAlt || fonteV.width !== S.local.capLarg)) {

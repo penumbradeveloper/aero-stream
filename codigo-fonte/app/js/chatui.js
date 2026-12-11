@@ -40,14 +40,14 @@
         img.addEventListener('error', () => img.replaceWith(nome)); out.push(img);
         img.addEventListener('contextmenu', (e) => { // (1.0.2) importar o emoji de alguém para as suas figurinhas
           const F = A.talk && A.talk.figurinhas; if (!F || !F.importar) return; e.preventDefault(); e.stopPropagation();
-          A.ui.menuContexto(e, [{ texto: T('Importar para as minhas figurinhas', 'Import to my stickers'), icone: 'figurinha', onclick: async () => { try { await F.importar(img.src, m[7].toLowerCase()); A.som.tocar('sucesso'); A.ui.toast(T('Figurinha criada: ', 'Sticker created: ') + nome); } catch (er) { A.ui.toast(er.message, { tipo: 'erro' }); } } },
+          A.ui.menuContexto(e, [{ texto: T('Importar para as minhas figurinhas', 'Import to my stickers'), icone: 'figurinha', onclick: async () => { try { await F.importar(img.dataset.orig || img.src, m[7].toLowerCase()); A.som.tocar('sucesso'); A.ui.toast(T('Figurinha criada: ', 'Sticker created: ') + nome); } catch (er) { A.ui.toast(er.message, { tipo: 'erro' }); } } },
             { texto: T('Copiar ', 'Copy ') + nome, icone: 'copiar', onclick: () => { try { navigator.clipboard.writeText(nome); } catch (_) { /* ok */ } } }]);
         });
       }
       else if (m[4]) out.push(h('span', { class: 'cx-mencao todos', title: m[4].toLowerCase() === 'aqui' ? T('Todo mundo online na conversa', 'Everyone online in the chat') : T('Todo mundo da conversa', 'Everyone in the chat') }, '@' + m[4].toLowerCase()));
       else if (m[2]) {
         const cod = m[2].toUpperCase(), id = m[3], img = h('img', { class: 'cx-figurinha', src: `${A.api.servidor}/api/figurinha/${cod}/${id}`, alt: T('figurinha', 'sticker'), title: T('Ver figurinha', 'View sticker'), loading: 'lazy', draggable: 'false' });
-        img.addEventListener('click', (e) => { e.stopPropagation(); A.ui.verImagem(img.src, { nome: 'figurinha-' + id + '.png' }); }); // (0.9.7) abre grande, com zoom, como as imagens
+        img.addEventListener('click', (e) => { e.stopPropagation(); A.ui.verImagem(img.dataset.orig || img.src, { nome: 'figurinha-' + id + '.png' }); }); // (0.9.7) abre grande, com zoom, como as imagens
         out.push(o.figurinhas && o.figurinhas.favoritar ? figComEstrela(img, cod, id, o) : img);
       }
       else out.push(h('a', { href: m[0], target: '_blank', rel: 'noopener noreferrer' }, m[0]));
@@ -446,6 +446,7 @@
     const leves = new Map(), filaLeve = []; let leveRodando = false;
     const ocioso = () => new Promise((r) => (window.requestIdleCallback ? requestIdleCallback(() => r(), { timeout: 400 }) : setTimeout(r, 60)));
     function aliviar(img, w) {
+      if (A.gifLeve) return; // (1.0.17) o gifleve.js faz isto para TODA imagem grande da conversa, fora da página (num trabalhador)
       const nw = img.naturalWidth, nh = img.naturalHeight, lw = Math.round(w * Math.min(3, Math.max(1, devicePixelRatio || 1)));
       if (!nw || !nh || nw < lw * 1.4 || nw * nh < 1200000 || typeof OffscreenCanvas === 'undefined') return;
       img.dataset.leve = '1';
@@ -469,7 +470,7 @@
           } catch (e) { A.log && A.log.aviso && A.log.aviso('chat: cópia leve da imagem', String(e && e.message || e)); continue; }
         }
         const pre = new Image(); pre.src = u; try { await pre.decode(); } catch (_) { continue; }
-        if (img.isConnected && (img.currentSrc || img.src) === src) img.src = u; // mesmo tamanho na tela: nada pula
+        if (img.isConnected && (img.currentSrc || img.src) === src) { img.dataset.orig = src; img.src = u; } // mesmo tamanho na tela: nada pula
       }
       leveRodando = false;
     }

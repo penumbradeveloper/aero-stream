@@ -121,7 +121,7 @@
       }
       const p = principalAtual();
       if (p && p.peerId && !video.hidden) {
-        if (video.paused) video.play().catch(() => {});
+        if (video.paused && !video._previaParada) video.play().catch(() => {}); // (1.0.17) a prévia da minha tela parada de propósito (sala.js S.previas)
         pretoS = video.videoWidth ? 0 : pretoS + 1;
         if (pretoS && pretoS % 3 === 0) S.enviarDC(p.peerId, { t: 'quadro' });
         if (pretoS === 7) { video.srcObject = null; video.srcObject = p.stream; video.play().catch(() => {}); }

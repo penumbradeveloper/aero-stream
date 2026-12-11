@@ -63,7 +63,8 @@
     catch (e) { A.ui.toast(T('Não consegui usar o microfone: os outros não vão te ouvir.', 'Could not use the microphone: others will not hear you.'), { tipo: 'erro' }); return null; }
   }
   // (0.7.6) a câmera escolhida na setinha do botão da câmera (fica guardada); se ela não estiver mais ligada no PC, vai a padrão
-  async function abrirCamera() {
+  async function abrirCamera() { const t = await abrirCamera0(); if (t) t._aeroLocal = true; return t; } // (1.0.17) a minha câmera: a prévia para atrás do jogo (sala.js S.previas)
+  async function abrirCamera0() {
     const base = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, id = A.cfg.v.camera;
     if (id) try { return (await navigator.mediaDevices.getUserMedia({ video: { ...base, deviceId: { exact: id } } })).getVideoTracks()[0]; } catch (_) { /* tenta a padrão */ }
     try { return (await navigator.mediaDevices.getUserMedia({ video: base })).getVideoTracks()[0]; }
@@ -517,7 +518,8 @@
     }
     return r;
   };
-  CH._pares = () => (ch ? [...ch.pares.values()].map((p) => ({ chave: p.chave, sessao: p.sessao, estado: p.pc.connectionState, som: Object.keys(p.som || {}).length })) : []); // para os testes
+  CH._pares = () => (ch ? [...ch.pares.values()].map((p) => ({ chave: p.chave, sessao: p.sessao, estado: p.pc.connectionState, som: Object.keys(p.som || {}).length, folga: p.folgaVoz || 0, relay: !!p.relay, politica: p.pc.getConfiguration().iceTransportPolicy, camKbps: (() => { try { const e = p.tr.cam.sender.getParameters().encodings[0]; return e.maxBitrate / 1000; } catch (_) { return 0; } })() })) : []); // para os testes
+  CH._pararTela = () => pararTela(); // (para os testes)
   // (0.9.6) o som da tela (o 2º áudio da conexão) vai em estéreo e com qualidade de música, como era na sala; o microfone continua igual
   const somDaTela = (sdp) => {
     const sec = String(sdp || '').split(/\r?\n(?=m=)/).filter((s) => s.startsWith('m=audio'))[1];
@@ -782,10 +784,14 @@
   // navegador inventa um pedaço (a voz trava e volta). Vendo isso (mais de 2% do som inventado no último segundo), a folga da voz dessa pessoa
   // sobe aos poucos (até 0,25 s); com 15 s limpos ela volta a descer até o normal. Só para quem tem a rede ruim: os outros não ganham atraso
   function folgaVoz(par, stats) {
-    let conc = 0, tot = 0;
-    stats.forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'audio') { conc += x.concealedSamples || 0; tot += x.totalSamplesReceived || 0; } });
-    const a = par.vozAnt; par.vozAnt = { conc, tot };
-    if (!a || tot <= a.tot) return;
+    // (1.0.17) só a VOZ dessa pessoa (pelo mid), e só nos segundos em que chegou pacote: o som da tela parado (ela parou de compartilhar) ou
+    // um microfone que não existe viram 100% de som "inventado" e, somados, prendiam a folga no máximo (0,25 s a mais de atraso na voz).
+    // Segundo sem nenhum pacote é queda, não oscilação: disso cuida vozParada
+    const mid = par.tr && par.tr.voz && par.tr.voz.mid; if (mid == null) return;
+    let conc = 0, tot = 0, pac = 0;
+    stats.forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'audio' && x.mid === mid) { conc = x.concealedSamples || 0; tot = x.totalSamplesReceived || 0; pac = x.packetsReceived || 0; } });
+    const a = par.vozAnt; par.vozAnt = { conc, tot, pac };
+    if (!a || tot <= a.tot || pac <= a.pac) return;
     const taxa = (conc - a.conc) / (tot - a.tot), ant = par.folgaVoz || 0;
     let nova = ant;
     if (taxa > 0.02) { par.vozLimpo = 0; nova = Math.min(250, ant + 40); }
@@ -1523,6 +1529,7 @@
     talvezMedirMeuMs();
     if (!ch || !ch.ui) return;
     let melhor = 0; const pesado = (sinalN++ & 1) === 0;
+    if (!A.naFrente() && S() && S().previas) S().previas(); // (1.0.17) a prévia da minha tela/câmera para com o app atrás do jogo
     for (const par of ch.pares.values()) {
       if (par.pc.connectionState !== 'connected') continue;
       let aud = -1;

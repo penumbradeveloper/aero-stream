@@ -9,7 +9,7 @@
 // que estão "em segundo plano" (o app atrás do jogo em tela cheia) para rodar devagar, e aí a captura, a codificação e a rede perdiam o ritmo
 // (quadros em rajada, o ms subindo). Ao parar (classe 2), o Windows volta a decidir sozinho.
 //
-// Uso: AeroPrioridade.exe <classe 0-4> <pid> [pid...]   -> imprime "pid:classeAplicada" para cada processo
+// Uso: AeroPrioridade.exe <classe 0-4>[+] <pid> [pid...]   ("+": sem o modo de eficiência mesmo na classe normal)   -> imprime "pid:classeAplicada" para cada processo
 using System;
 using System.Runtime.InteropServices;
 
@@ -33,14 +33,16 @@ static class AeroPrioridade {
 
   static int Main(string[] args) {
     if (args.Length < 2) { Console.WriteLine("uso: AeroPrioridade <classe> <pid>..."); return 2; }
-    int pedida = Math.Max(0, Math.Min(4, int.Parse(args[0])));
+    // (1.0.17) "2+": classe normal, mas sem o modo de eficiência (os processos do Aero que não precisam passar na frente do jogo)
+    bool semEco = args[0].EndsWith("+");
+    int pedida = Math.Max(0, Math.Min(4, int.Parse(args[0].TrimEnd('+'))));
     for (int i = 1; i < args.Length; i++) {
       int pid; if (!int.TryParse(args[i], out pid)) continue;
       IntPtr h = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
       if (h == IntPtr.Zero) { Console.WriteLine(pid + ":erro"); continue; }
       int aplicada = -1;
       for (int c = pedida; c >= 2; c--) { if (D3DKMTSetProcessSchedulingPriorityClass(h, c) == 0) { aplicada = c; break; } if (pedida <= 2) break; }
-      bool eco = SemEficiencia(h, pedida > 2);
+      bool eco = SemEficiencia(h, pedida > 2 || semEco);
       CloseHandle(h);
       Console.WriteLine(pid + ":" + aplicada + (eco ? "" : ":eco?"));
     }

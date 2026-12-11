@@ -1019,7 +1019,13 @@
     if (window.MutationObserver && document.body) { vigiaTela = vigiaTela || new MutationObserver(() => U.atividade()); vigiaTela.observe(document.body, { childList: true, subtree: true }); }
   };
   const agendarOcioso = () => { clearTimeout(tOcioso); tOcioso = setTimeout(checarOcioso, OCIOSO_MS); };
-  U.atividade = () => { ultimaAtividade = performance.now(); if (ocioso) { ocioso = false; if (vigiaTela) vigiaTela.disconnect(); verPausa(); A.evt.emit('ocioso', false); agendarOcioso(); } };
+  // (1.0.17) os ENFEITES param antes (30 s sem mexer), mesmo com o app na frente: cada passo de qualquer animação, até três pontinhos de 4 px,
+  // obrigava a montar a janela inteira de novo, com todo o vidro (medido: 0% da placa com o app parado, ~1 núcleo com uma animação andando).
+  // Lendo o chat sem mexer, nada mais é desenhado; o primeiro movimento traz tudo de volta do mesmo ponto
+  const ENFEITE_MS = 30000;
+  let acordarEnfeites = null;
+  U.enfeiteParado = () => !A.naFrente() || performance.now() - ultimaAtividade > ENFEITE_MS;
+  U.atividade = () => { const voltou = performance.now() - ultimaAtividade > ENFEITE_MS; ultimaAtividade = performance.now(); if (voltou && acordarEnfeites) acordarEnfeites(); if (ocioso) { ocioso = false; if (vigiaTela) vigiaTela.disconnect(); verPausa(); A.evt.emit('ocioso', false); agendarOcioso(); } };
   U.ocioso = () => ocioso;
   U.iniciarPausaFundo = () => {
     const root = document.documentElement;
@@ -1052,7 +1058,9 @@
     };
     // (0.9.4) na versão otimizada, as animações que só enfeitam (brilhos, gotas, bolhas, prévias) ficam paradas no primeiro quadro: cada
     // quadro delas recalculava o estilo e pesava em PC fraco. Só andam as que dizem alguma coisa (carregando, digitando, enviando)
-    const UTIL = /^(gir|spin|carreg|subindo|esperaGif|digOnda|tk-dig-pulo|digitaPula|dg-|cx-dig)/;
+    const UTIL = /^(gir|spin|carreg|subindo|esperaGif|digOnda|tk-dig-pulo|dg-|cx-dig)/; // (1.0.17) sem o digitaPula: são os pontinhos da ILUSTRAÇÃO do chat vazio (enfeite), não alguém digitando
+    // (1.0.17) as que dizem alguma coisa e continuam andando com o app parado ou atrás do jogo (alguém ligando: as ondas em volta da foto)
+    const INFORMA = /^(gir|spin|carreg|subindo|esperaGif|digOnda|tk-dig-pulo|dg-|cx-dig|onda$)/;
     // (1.0.2) só mexe em posição, tamanho, giro ou transparência: o navegador anda com ela sozinho, sem repintar (as que mudam sombra, cor
     // ou fundo repintam a cada quadro e ficam no relógio de 30 por segundo)
     const LEVES = new Set(['transform', 'opacity', 'translate', 'scale', 'rotate', 'offset', 'easing', 'composite', 'computedOffset', 'filter']);
@@ -1091,7 +1099,7 @@
         if (!a._rel) { const r0 = a._rel = { leve: soMove(a) }; try { a.addEventListener('cancel', () => { r0.morta = true; }, { once: true }); } catch (e) { /* ok */ } a.pause(); try { a.currentTime = agora; } catch (e) { /* ok */ } }
         const r = a._rel, lp = lite && !UTIL.test(a.animationName || '');
         if (lp && !r.lp) { try { a.currentTime = 0; } catch (e) { /* ok */ } } // (1.0.2) paradas no primeiro quadro de verdade: todas iguais
-        r.lp = lp; r.parada = lp ? true : escondida(a.effect.target, modal, pc) || pausadaNoCss(a);
+        r.lp = lp; r.parada = lp ? true : escondida(a.effect.target, modal, pc) || pausadaNoCss(a) || (U.enfeiteParado() && !INFORMA.test(a.animationName || ''));
       }
     };
     // (0.8.3) o relógio de 30 quadros só fica ligado quando tem alguma animação andando (antes acordava 30 vezes por segundo à toa) e para
@@ -1100,8 +1108,8 @@
     // ritmo do monitor (120 Hz ou mais) fora do caminho do resto do app, lisas mesmo com o chat cheio (antes cada uma era empurrada à mão,
     // quadro a quadro, e com 100+ animações num chat isso derrubava o chat para 20-30 quadros). Sem foco (o jogo na frente), parado há um
     // tempo ou na versão otimizada: continuam pausadas e este relógio as avança 30 vezes por segundo, para deixar a placa livre para o jogo
-    let tPasso = 0;
-    const rapido = () => document.documentElement.dataset.visual !== 'lite' && document.documentElement.dataset.assistindo !== '1' && A.naFrente() && !ocioso && !document.hidden;
+    let tPasso = 0, tPassoMs = 0;
+    const rapido = () => document.documentElement.dataset.visual !== 'lite' && document.documentElement.dataset.assistindo !== '1' && A.naFrente() && !ocioso && !document.hidden && !U.enfeiteParado();
     const pararPasso = () => { clearInterval(tPasso); tPasso = 0; };
     // (1.0.3) a animação que o CSS já cancelou (a pessoa parou de falar e as barrinhas do anel sumiram, um elemento saiu da tela) NUNCA pode
     // ser tocada de novo: mexer no tempo dela (ou dar play/pause) a ressuscita como uma animação órfã, que fica para sempre na página. Com o
@@ -1148,11 +1156,15 @@
     };
     const ligar = () => {
       sincronizar();
+      // (1.0.17) atrás do jogo só andam as que informam (carregando, alguém ligando), e a 10 quadros por segundo
+      const ms = Math.round(1000 / (A.naFrente() ? FPS : 10));
+      if (tPasso && tPassoMs !== ms) pararPasso();
       if (tPasso || document.hidden || ocioso || !lista.some((a) => !a._rel.parada && !a._rel.nativo)) return;
-      tPasso = setInterval(passo, 1000 / FPS);
+      tPasso = setInterval(passo, ms); tPassoMs = ms;
     };
     const varrer0 = varrer;
     const varrerEligar = () => { if (ocioso) return; varrer0(); ligar(); if (U.conferirFiltrosNome) U.conferirFiltrosNome(); };
+    acordarEnfeites = () => varrerEligar();
     // (0.9.0) a varredura (que lê o estilo de cada animação) é de 400 ms só com a janela em foco; sem foco, a cada 1,5 s; minimizada ou
     // parada, não roda (antes rodava sempre 2,5 vezes por segundo, até com o app escondido)
     let tVarrer = 0;

@@ -959,6 +959,12 @@ handle('perfil-placa', () => ({ perfil: perfilPlaca && perfilPlaca.id, sonda: le
 // (0.6.0) prioridade de GPU (o que o OBS faz): com o jogo usando ~100% da placa, a captura e a codificação esperavam na fila do Windows e o fps
 // caía sempre que o jogo se mexia. Vale para os processos do Aero que capturam e codificam (veja desktop/prioridade/nativo/AeroPrioridade.cs).
 let exePrioridade = null, ultPrioridade = '';
+// (1.0.17) LEVE PARA QUEM JOGA: a prioridade "alta" de placa em TODOS os processos do Aero (inclusive o que desenha a janela) passava o Aero
+// na frente do jogo em cada envio para a placa: mostrando a tela a 480p 30 fps, o Fortnite perdia 30-40 fps. Agora, ao começar, só o
+// processo da placa (captura e codificação) sobe, e só para "acima do normal"; os outros ficam no normal (sem o modo de eficiência do
+// Windows 11, que fazia a tela vir em rajadas). Só se a transmissão começar a perder quadros (o jogo tomando a placa inteira, veja
+// sala.js "prioridade forte") ele sobe para "alta", como antes
+let prioridadeForte = false;
 async function prioridadeGpu(on) {
   if (process.platform !== 'win32') return;
   try {
@@ -969,8 +975,11 @@ async function prioridadeGpu(on) {
       exePrioridade = r.exe;
     }
     // (0.8.4) TODOS os processos do Aero (a rede e o áudio também): o mesmo programa tira deles o "modo de eficiência" do Windows 11
-    const pids = [...new Set([process.pid, ...app.getAppMetrics().map((m) => m.pid), ...(on && kms.pids ? kms.pids() : [])])];
-    execFile(exePrioridade, [on ? '4' : '2', ...pids.map(String)], { windowsHide: true, timeout: 5000 }, (e, out) => { const t = (on ? 'alta ' : 'normal ') + String(out || (e && e.message) || '').trim().replace(/\s+/g, ' '); if (t !== ultPrioridade) { ultPrioridade = t; log('prioridade gpu', t); } }); // (repete a cada 20 s: só registra quando muda)
+    const metricas = app.getAppMetrics();
+    const daPlaca = on ? [...new Set([...metricas.filter((m) => m.type === 'GPU').map((m) => m.pid), ...(kms.pids ? kms.pids() : [])])] : [];
+    const resto = [...new Set([process.pid, ...metricas.map((m) => m.pid)])].filter((p) => !daPlaca.includes(p));
+    if (daPlaca.length) execFile(exePrioridade, [prioridadeForte ? '4' : '3', ...daPlaca.map(String)], { windowsHide: true, timeout: 5000 }, () => {});
+    execFile(exePrioridade, [on ? '2+' : '2', ...resto.map(String)], { windowsHide: true, timeout: 5000 }, (e, out) => { const t = (on ? 'alta ' : 'normal ') + String(out || (e && e.message) || '').trim().replace(/\s+/g, ' '); if (t !== ultPrioridade) { ultPrioridade = t; log('prioridade gpu', t); } }); // (repete a cada 20 s: só registra quando muda)
   } catch (e) { log('prioridade gpu', e.message); }
 }
 // (0.8.4) o ms subindo MUITO quando o jogo carrega (Cyberpunk: a tela de carregamento usa 100% de todos os núcleos): os pacotes da chamada e
@@ -987,12 +996,13 @@ function prioridadeTransmissao(on) {
 function aplicarPrioridade(on) {
   prioridadeGpu(on);
   if (process.platform !== 'win32') return;
-  const P = os.constants.priority, nivel = on ? P.PRIORITY_HIGH : P.PRIORITY_NORMAL;
+  // (1.0.17) processador: "acima do normal" (antes "alta", que disputava os núcleos com as linhas do jogo); "alta" só na prioridade forte
+  const P = os.constants.priority, nivel = !on ? P.PRIORITY_NORMAL : prioridadeForte ? P.PRIORITY_HIGH : P.PRIORITY_ABOVE_NORMAL;
   try {
     for (const m of app.getAppMetrics()) {
       if (m.type === 'GPU' || (m.type === 'Utility' && /video|capture|audio|network/i.test(m.serviceName || m.name || ''))) { try { os.setPriority(m.pid, nivel); } catch (e) { /* ok */ } }
     }
-    if (janela && !janela.isDestroyed()) { try { os.setPriority(janela.webContents.getOSProcessId(), on ? P.PRIORITY_ABOVE_NORMAL : P.PRIORITY_NORMAL); } catch (e) { /* ok */ } }
+    if (janela && !janela.isDestroyed()) { try { os.setPriority(janela.webContents.getOSProcessId(), on && prioridadeForte ? P.PRIORITY_ABOVE_NORMAL : P.PRIORITY_NORMAL); } catch (e) { /* ok */ } }
     try { os.setPriority(process.pid, on ? P.PRIORITY_ABOVE_NORMAL : P.PRIORITY_NORMAL); } catch (e) { /* ok */ } // (0.7.8) o som da tela passa por este processo
   } catch (e) { log('prioridade', e.message); }
 }
@@ -1009,6 +1019,8 @@ function gameMode(on) {
 }
 app.on('will-quit', () => gameMode(false));
 handle('transmitindo', (on) => {
+  if (on === 'forte') { if (!prioridadeForte) { prioridadeForte = true; log('transmissão perdendo quadros: prioridade forte'); aplicarPrioridade(true); } return; }
+  prioridadeForte = false;
   prioridadeTransmissao(!!on);
   gameMode(!!on);
   if (!on) cursorHost(false); // (1.0.5) a captura já traz o cursor: quem assiste não desenha mais a seta por cima

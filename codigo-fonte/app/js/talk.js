@@ -142,7 +142,8 @@
     if (urls.size <= MAX_URLS) return;
     for (const [k, u] of urls) {
       if (urls.size <= MAX_URLS) break;
-      let usada = false; try { usada = !!document.querySelector('[src="' + CSS.escape(u) + '"]'); } catch (_) { usada = true; }
+      // (1.0.17) na tela com a cópia leve (foto grande reduzida ou GIF leve) também conta: a original é a que abre em tela cheia, copia e baixa
+      let usada = false; try { const q = CSS.escape(u); usada = !!document.querySelector('[src="' + q + '"], [data-orig="' + q + '"]'); } catch (_) { usada = true; }
       if (usada) continue;
       urls.delete(k); mortas.add(u); try { URL.revokeObjectURL(u); } catch (_) { /* ok */ }
     }

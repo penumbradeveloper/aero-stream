@@ -96,7 +96,7 @@ contextBridge.exposeInMainWorld('aero', {
     sondar: (o) => chamar('sondar-placa', o || {}),     // testa as combinações (perfis) para a placa codificar; devolve o melhor
     perfil: () => chamar('perfil-placa'),
     aoSonda: (cb) => { const f = (_e, d) => { try { cb(d); } catch (e) { /* ok */ } }; ipcRenderer.on('placa-sonda', f); return () => ipcRenderer.removeListener('placa-sonda', f); }, // perfis que o codificador por hardware do Chromium oferece
-    transmitindo: (on) => chamar('transmitindo', !!on), // liga/desliga o bilhete de segurança enquanto a placa codifica
+    transmitindo: (on) => chamar('transmitindo', on === 'forte' ? 'forte' : !!on), // liga/desliga o bilhete de segurança enquanto a placa codifica
   },
   kms: {
     estado: (forcar) => chamar('kms-estado', !!forcar),

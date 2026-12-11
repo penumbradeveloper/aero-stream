@@ -29,8 +29,14 @@
     const lerPedacos = (png) => { const r = []; const v = new DataView(png.buffer, png.byteOffset, png.byteLength); for (let p = 8; p + 8 <= png.length;) { const n = v.getUint32(p), tipo = String.fromCharCode(png[p + 4], png[p + 5], png[p + 6], png[p + 7]); r.push({ tipo, dados: png.subarray(p + 8, p + 8 + n) }); p += 12 + n; } return r; };
     const tipoDe = (b) => (b[0] === 0x47 && b[1] === 0x49 ? 'image/gif' : b[0] === 0x52 && b[8] === 0x57 ? 'image/webp' : b[0] === 0x89 && b[1] === 0x50 ? 'image/png' : '');
     self.onmessage = async (e) => {
-      const { id, bytes, lado } = e.data;
+      const { id, bytes, lado, w: ew, h: eh } = e.data;
       try {
+        // (1.0.17) imagem PARADA grande: decodifica uma vez aqui, já no tamanho em que aparece (a página nunca abre a imagem inteira)
+        if (ew) {
+          const bmp = await createImageBitmap(new Blob([bytes]), { resizeWidth: ew, resizeHeight: eh, resizeQuality: 'high' });
+          const cv = new OffscreenCanvas(ew, eh); cv.getContext('2d').drawImage(bmp, 0, 0); bmp.close();
+          self.postMessage({ id, leve: await cv.convertToBlob({ type: 'image/webp', quality: 0.92 }) }); return;
+        }
         const b = new Uint8Array(bytes), type = tipoDe(b);
         if (!type) { self.postMessage({ id, animada: false }); return; }
         const dec = new ImageDecoder({ data: bytes, type });
@@ -83,12 +89,12 @@
     return w;
   };
   // um trabalho por vez (cada GIF grande ocupa o worker por um tempo; em fila, nunca disputa CPU com ele mesmo)
-  const pedir = (bytes, lado) => new Promise((ok) => { fila.push({ bytes, lado, ok }); girar(); });
+  const pedir = (msg) => new Promise((ok) => { fila.push({ msg, ok }); girar(); });
   const girar = () => {
     if (ocupado || !fila.length) return;
     ocupado = true; const t = fila.shift(), id = ++seqId;
     pend.set(id, (r) => { ocupado = false; t.ok(r); girar(); });
-    trab().postMessage({ id, bytes: t.bytes, lado: t.lado }, [t.bytes]);
+    trab().postMessage({ id, ...t.msg }, [t.msg.bytes]);
   };
 
   // ---------- cabeçalho: só pega o arquivo inteiro se ele for animado ----------
@@ -98,15 +104,29 @@
     if (b[0] === 0x89 && b[1] === 0x50) { for (let i = 8; i + 8 < Math.min(b.length, 4096); i++) if (b[i] === 0x61 && b[i + 1] === 0x63 && b[i + 2] === 0x54 && b[i + 3] === 0x4c) return true; return false; }
     return false;
   };
+  const juntar = (l, tam) => { const o = new Uint8Array(tam); let p = 0; for (const x of l) { o.set(x, p); p += x.length; } return o; };
   const baixar = (url) => {
     let p = info.get(url);
     if (!p) {
       p = (async () => {
         try {
-          const r = await fetch(url); if (!r.ok) return { animada: false };
-          const buf = await r.arrayBuffer(); // (do cache do navegador: a imagem acabou de carregar)
-          if (!ehAnimada(new Uint8Array(buf, 0, Math.min(buf.byteLength, 4 * 1048576)))) return { animada: false };
-          return { animada: true, buf, versoes: new Map() };
+          // só o COMEÇO do arquivo decide (antes baixava a imagem inteira de novo, até uma foto JPEG de 5 MB, só para ver que não era animada)
+          const r = await fetch(url); if (!r.ok || !r.body) return { animada: false };
+          const leitor = r.body.getReader(), pedacos = []; let tam = 0, cab = null, gif = false;
+          for (;;) {
+            const { done, value } = await leitor.read(); if (done) break;
+            pedacos.push(value); tam += value.length;
+            if (!cab && tam >= 16) {
+              const b = pedacos.length === 1 ? value : juntar(pedacos, tam);
+              if (!(b[0] === 0x47 && b[1] === 0x49) && !(b[0] === 0x52 && b[8] === 0x57) && !(b[0] === 0x89 && b[1] === 0x50)) { leitor.cancel().catch(() => {}); return { animada: false }; } // JPEG, AVIF...: nunca anima aqui
+              cab = true; gif = b[0] === 0x47;
+            }
+            // WebP e PNG dizem no cabeçalho se são animados; o GIF só no 2º quadro (que pode vir depois de um 1º quadro enorme): esse vai inteiro
+            if (tam >= 4096 && !gif && !ehAnimada(juntar(pedacos, tam))) { leitor.cancel().catch(() => {}); return { animada: false }; }
+          }
+          const tudo = juntar(pedacos, tam);
+          if (!ehAnimada(tudo.subarray(0, Math.min(tam, 4 * 1048576)))) return { animada: false };
+          return { animada: true, buf: tudo.buffer, versoes: new Map() };
         } catch (e) { return { animada: false }; } // (outro site sem CORS: fica como está)
       })();
       info.set(url, p);
@@ -117,7 +137,7 @@
   const versao = (dados, lado) => {
     let v = dados.versoes.get(lado);
     if (!v) {
-      v = pedir(dados.buf.slice(0), lado).then((r) => {
+      v = pedir({ bytes: dados.buf.slice(0), lado }).then((r) => {
         if (!r || !r.animada) return null;
         const poster = URL.createObjectURL(r.poster); nossos.add(poster);
         const anim = r.anim ? URL.createObjectURL(r.anim) : null; if (anim) nossos.add(anim);
@@ -134,7 +154,7 @@
     const dpr = Math.min(3, Math.max(1, devicePixelRatio || 1));
     const s = cw && ch ? Math.max(cw / nw, ch / nh) : cw ? cw / nw : 128 / Math.max(nw, nh);
     const precisa = Math.max(nw, nh) * s * dpr * 1.25; // (folga: reduzir até o pixel exato deixa o contorno mole)
-    return BALDES.find((b) => b >= precisa) || BALDES[BALDES.length - 1];
+    return BALDES.find((b) => b >= precisa) || Math.ceil(precisa); // (maior que 768: o tamanho exato, para não borrar)
   };
 
   const aplicar = (img) => {
@@ -142,16 +162,58 @@
     const alvo = pausado() ? e.poster : e.anim || e.orig;
     if (alvo && img.getAttribute('src') !== alvo) img.src = alvo;
   };
+  // ---------- (1.0.17) imagens PARADAS grandes nas conversas ----------
+  // Com muitas fotos e cartões de alta qualidade, o Chromium tinha de guardar cada uma decodificada no tamanho cheio (uma foto de 12 MP são
+  // ~48 MB de memória de imagem); passando do limite dele, deixava de desenhar e sobrava só a moldura de vidro vazia. Agora cada imagem grande
+  // de conversa (foto, grade, cartão de link, capa) vira, no trabalhador e uma por vez, uma cópia do tamanho em que aparece (com a densidade
+  // da tela: fica igual de nítida). Abrir, baixar e copiar continuam usando a original (data-orig)
+  const estaticas = new Map(); // original|lado -> Promise<blob: leve>
+  const naConversa = (img) => !!img.closest('.cx-msgs, .gal-corpo, .busca-previa');
+  const versaoParada = (src, lado, nw, nh) => {
+    const k = src + '|' + lado;
+    let v = estaticas.get(k);
+    if (!v) {
+      const s = lado / Math.max(nw, nh), w = Math.max(1, Math.round(nw * s)), h = Math.max(1, Math.round(nh * s));
+      v = (async () => {
+        const r = await fetch(src); if (!r.ok) return null;
+        const res = await pedir({ bytes: await r.arrayBuffer(), w, h });
+        if (!res || !res.leve) return null;
+        const u = URL.createObjectURL(res.leve); nossos.add(u); return u;
+      })().catch(() => null);
+      estaticas.set(k, v);
+      if (estaticas.size > 400) { // as mais antigas que não estão mais na tela saem da memória
+        for (const [kk, pv] of estaticas) {
+          if (estaticas.size <= 300) break;
+          pv.then((u) => { if (u && !document.querySelector('[src="' + CSS.escape(u) + '"]')) { URL.revokeObjectURL(u); nossos.delete(u); } });
+          estaticas.delete(kk);
+        }
+      }
+    }
+    return v;
+  };
+  const quadro = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
   const processar = async (img) => {
     const src = img.currentSrc || img.src;
     if (!src || nossos.has(src) || img.srcset || img.dataset.leve === '1' || img.closest('[data-anim-original]')) return;
     const ant = estado.get(img); if (ant && ant.orig === src) return;
+    await quadro(); // o tamanho final na tela (o chat acerta a largura da foto logo depois de ela carregar)
+    if (!img.isConnected || (img.currentSrc || img.src) !== src || img.dataset.leve === '1') return;
     const lado = ladoPara(img); if (!lado) return;
     const dados = await baixar(src);
-    if (!dados.animada) return;
+    if (!dados.animada) {
+      const nw = img.naturalWidth, nh = img.naturalHeight;
+      if (!naConversa(img) || Math.max(nw, nh) < lado * 1.3 || nw * nh < 1000000) return; // pequena: o navegador dá conta
+      const u = await versaoParada(src, lado, nw, nh);
+      if (!u || !img.isConnected || (img.currentSrc || img.src) !== src) return;
+      const pre = new Image(); pre.src = u; try { await pre.decode(); } catch (_) { return; }
+      if (!img.isConnected || (img.currentSrc || img.src) !== src) return;
+      img.dataset.orig = src; img.dataset.leve = '1'; img.src = u; // mesmo tamanho na tela: nada pula
+      return;
+    }
     const v = await versao(dados, lado);
     if (!v || !img.isConnected || (img.currentSrc || img.src) !== src) return;
     estado.set(img, { orig: src, anim: v.anim, poster: v.poster }); vivas.add(img);
+    img.dataset.orig = src; // (a original: quem abre, copia ou importa usa ela; e o chat sabe que ela ainda está em uso e não a solta da memória)
     aplicar(img);
   };
   // todo "load" de imagem passa aqui (captura: o evento não sobe, mas desce pelo documento)
@@ -167,5 +229,5 @@
     for (const img of vivas) { if (!img.isConnected) { vivas.delete(img); continue; } aplicar(img); }
   }).observe(root, { attributes: true, attributeFilter: ['data-pausado'] });
 
-  if (A) A.gifLeve = { _info: info, _vivas: vivas };
+  if (A) A.gifLeve = { _info: info, _vivas: vivas, _estaticas: estaticas };
 })();

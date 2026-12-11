@@ -24,6 +24,8 @@ class SupressorAero extends AudioWorkletProcessor {
     this.re = new Float64Array(N); this.im = new Float64Array(N);
     this.ruido = new Float64Array(NB); this.suave = new Float64Array(NB); this.ganho = new Float64Array(NB).fill(1); this.g2 = new Float64Array(NB);
     this.quadros = 0;
+    // (1.0.17) menor nível de cada faixa na janela atual e na anterior (~0,8 s cada): durante a fala, o ruído estimado não passa disso
+    this.minA = new Float64Array(NB).fill(Infinity); this.minB = new Float64Array(NB).fill(Infinity); this.nMin = 0;
     // FFT: inversão de bits e senos/cossenos prontos
     this.rev = new Uint16Array(N);
     for (let i = 0, b = Math.log2(N); i < N; i++) { let r = 0; for (let k = 0; k < b; k++) r |= ((i >> k) & 1) << (b - 1 - k); this.rev[i] = r; }
@@ -61,7 +63,10 @@ class SupressorAero extends AudioWorkletProcessor {
     this.fft(false);
     const f = Math.min(100, Math.max(0, +p.forca || 0)) / 100, ligado = p.ligado && f > 0;
     const aprende = this.quadros < 25; this.quadros++;
-    const subir = 1.004; // o ruído estimado sobe devagar (~4 dB/s): segue um ruído que aumentou sem confundir a fala com ruído
+    // (1.0.17) falando, o ruído estimado sobe devagar (~3 dB/s) mas nunca acima do menor nível que a faixa teve no último ~1,6 s (as brechas
+    // entre as sílabas mostram o ruído de verdade). Antes ele subia sem limite: depois de uns segundos de fala sem pausa o "ruído" chegava
+    // na própria voz, os agudos caíam até 10 dB (a voz parecia se afastar) e voltavam na primeira pausa
+    const subir = 1.004;
     const exc = 1.5 + f * 5; // quanto do ruído aprendido é tirado (até 6,5x: o estimado fica um pouco abaixo do real, e não pode sobrar chiado)
     const piso = Math.pow(10, -(10 + f * 35) / 20); // o mínimo que cada faixa fica (até -45 dB)
     for (let k = 0; k < NB; k++) {
@@ -71,8 +76,9 @@ class SupressorAero extends AudioWorkletProcessor {
       if (aprende) r = this.quadros === 1 ? s : 0.8 * r + 0.2 * s;
       else if (s < r) r = 0.85 * r + 0.15 * s; // achou um vale mais baixo: o ruído é no máximo isso
       else if (!fala) r = Math.min(r * 1.06, 0.95 * r + 0.05 * s); // silêncio: aprende rápido o ruído novo
-      else r *= subir;
+      else { const lim = Math.min(this.minA[k], this.minB[k]); if (r < lim) r = Math.min(r * subir, lim); }
       this.ruido[k] = r;
+      if (s < this.minA[k]) this.minA[k] = s;
       let g = 1;
       if (ligado) {
         g = 1 - (exc * r) / P;
@@ -83,6 +89,7 @@ class SupressorAero extends AudioWorkletProcessor {
       }
       this.ganho[k] = g;
     }
+    if (++this.nMin >= 150) { this.nMin = 0; const t = this.minB; this.minB = this.minA; this.minA = t; t.fill(Infinity); }
     const G = this.g2, gk = this.ganho;
     for (let k = 0; k < NB; k++) G[k] = ligado ? (gk[k > 0 ? k - 1 : k] + 2 * gk[k] + gk[k < NB - 1 ? k + 1 : k]) / 4 : 1;
     for (let k = 0; k < NB; k++) { re[k] *= G[k]; im[k] *= G[k]; if (k > 0 && k < N / 2) { re[N - k] = re[k]; im[N - k] = -im[k]; } }

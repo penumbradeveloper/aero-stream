@@ -1588,10 +1588,17 @@
               const fpsDe = (kb) => { const nit = Math.min(720, base.alt); for (const f of [fpsP, 60, 30]) if (f <= fpsP && altParaBanda(base.larg, base.alt, f, kb) >= nit) return f; return Math.min(30, fpsP); };
               const fpsAtual = peer.bandaFps || fpsP, fpsCabe = fpsDe(s.banda), cabe = altParaBanda(base.larg, base.alt, fpsCabe, s.banda);
               const fpsCabeF = fpsDe(s.banda / 1.15), cabeF = altParaBanda(base.larg, base.alt, fpsCabeF, s.banda / 1.15);
-              peer.bandaMenor = cabe < atual || fpsCabe < fpsAtual ? (peer.bandaMenor || 0) + 1 : 0;
+              // (1.0.17) SÓ DESCE COM PROVA DE CONGESTIONAMENTO. A estimativa de banda do WebRTC acompanha o quanto se manda: com a imagem mexendo
+              // pouco (ou com o teto já baixo) ela fica baixa mesmo com as duas internets boas, e isto descia o tamanho, que baixava o teto, que
+              // segurava a estimativa embaixo: a qualidade caía sem motivo e não voltava. Agora só conta como "não cabe" quando a internet está
+              // de fato no limite: o codificador limitado pela banda, perda de pacotes do lado de lá, ou fila na rede (o freio de atraso)
+              const perdaLa = remoto && remoto.fractionLost > 0 ? remoto.fractionLost : 0;
+              const congest = (!ik && s.motivo === 'bandwidth') || perdaLa > 0.02 || (peer.freio || 1) < 1;
+              peer.bandaMenor = congest && (cabe < atual || fpsCabe < fpsAtual) ? (peer.bandaMenor || 0) + 1 : 0;
               peer.bandaMaior = (cabe > atual || fpsCabe > fpsAtual) && (cabeF > atual || fpsCabeF > fpsAtual) && cabeF >= Math.min(atual, cabe) && fpsCabeF >= Math.min(fpsAtual, fpsCabe) ? (peer.bandaMaior || 0) + 1 : 0;
               // o teto de taxa acompanha a internet dela (refaz no máximo a cada 5 s, e só com mudança de 25% ou mais)
-              if (!(peer.bandaTeto > 0) || (Math.abs(s.banda - peer.bandaTeto) / peer.bandaTeto > 0.25 && Date.now() - (peer.bandaTetoEm || 0) > 5000)) { peer.bandaTeto = s.banda; peer.bandaTetoEm = Date.now(); aplicarQualidade(peer); }
+              // (1.0.17) e o teto só DESCE com congestionamento de verdade (subir, sempre pode)
+              if (!(peer.bandaTeto > 0) ? congest : (Math.abs(s.banda - peer.bandaTeto) / peer.bandaTeto > 0.25 && Date.now() - (peer.bandaTetoEm || 0) > 5000 && (s.banda > peer.bandaTeto || congest))) { peer.bandaTeto = s.banda; peer.bandaTetoEm = Date.now(); aplicarQualidade(peer); }
               // (0.8.4) cada troca de tamanho refaz o codificador (um quadro inteiro, um engasgo). Subiu e caiu de novo em menos de 30 s: a próxima
               // subida espera o dobro (até 2 min), e volta ao normal depois de 3 min sem trocar. Antes ia de 432p a 804p e voltava a cada 15 s
               if (Date.now() - (peer.trocouAlt || 0) > 180000) peer.bandaEspera = 12;
@@ -1603,6 +1610,19 @@
                 const nova = fpsNovo !== fpsAtual ? cabe : desce ? cabe : ESCADA_ALT.filter((a) => a > atual && a <= cabe).pop() || cabe;
                 peer.altBanda = nova >= base.alt ? 0 : nova; peer.bandaFps = fpsNovo >= fpsP ? 0 : fpsNovo; peer.trocouAlt = Date.now(); peer.bandaMenor = peer.bandaMaior = 0;
                 A.log.info('internet até', peer.id, s.banda + ' kbps -> ' + alvoDe(peer).alt + 'p ' + alvoDe(peer).fps + ' fps (só para essa pessoa)');
+                aplicarQualidade(peer);
+              }
+              // (1.0.17) VOLTA PARA O MÁXIMO: 20 s sem nenhum sinal de congestionamento, o teto sai e a qualidade sobe um degrau (primeiro o fps,
+              // depois o tamanho), sem esperar a estimativa (que fica baixa enquanto se manda pouco). Congestionou de novo: desce como antes, e a
+              // espera para a próxima subida dobra (bandaEspera), então não fica indo e voltando
+              if (congest) peer.livreDesde = 0; else if (!peer.livreDesde) peer.livreDesde = Date.now();
+              if (peer.livreDesde && Date.now() - peer.livreDesde > 20000 && Date.now() - (peer.trocouAlt || 0) > Math.max(20000, (peer.bandaEspera || 12) * 1000)
+                && (peer.bandaTeto > 0 || peer.altBanda || peer.bandaFps)) {
+                peer.bandaTeto = 0; peer.livreDesde = Date.now();
+                if (peer.bandaFps) peer.bandaFps = 0;
+                else if (peer.altBanda) { const sobe = ESCADA_ALT.filter((x) => x > peer.altBanda).pop(); peer.altBanda = !sobe || sobe >= base.alt ? 0 : sobe; }
+                peer.trocouAlt = peer.subiuBandaEm = Date.now(); peer.bandaMenor = peer.bandaMaior = 0;
+                A.log.info('internet livre até', peer.id, '-> ' + alvoDe(peer).alt + 'p ' + alvoDe(peer).fps + ' fps (subindo para o máximo)');
                 aplicarQualidade(peer);
               }
             } }

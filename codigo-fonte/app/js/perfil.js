@@ -1956,8 +1956,23 @@
       A.evt.emit('perfil'); // (0.5.9-7) o nome, a # e a foto novos aparecem no topo e no Aero Talk na hora, sem refazer a tela (U.atualizarVivos)
     };
     const quem = para ? para.apelido || para.nome : '';
+    // (1.0.17) clicar sem querer fora do editor (ou Esc/X) com mudanças não salvas: pergunta antes de perder tudo. O ponto de partida é
+    // tirado no primeiro toque no editor (antes disso ainda podem chegar coisas carregadas à parte, como o Mural)
+    const retrato = () => JSON.stringify([pacote(), st.nome, st.tag, !!st.fotoNova, !!st.bannerNovo, !!st.tirarBanner, !!st.muralMudou, !!st.npNovo, !!st.fdNovo, !!st.mfNovo, !!st.clNovo]);
+    let inicio = null;
+    const marcarInicio = () => { if (inicio === null) { try { inicio = retrato(); } catch (e) { inicio = ''; } } };
+    for (const ev of ['pointerdown', 'keydown']) corpo.addEventListener(ev, marcarInicio, true);
+    const mudouAlgo = () => { try { return (inicio !== null && retrato() !== inicio) || !!(edStatus.mudou && edStatus.mudou()); } catch (e) { return false; } };
+    const antesFechar = () => (!mudouAlgo() ? true : new Promise((ok) => {
+      const decidir = (v) => ok(v === 'salvar' ? { valor: true } : v === 'sair' ? { valor: false } : false);
+      U.modal(T('Salvar as mudanças?', 'Save your changes?'), h('p', { estilo: { 'font-size': '16px', margin: '4px 0' } }, T('Você mexeu no perfil e ainda não salvou.', 'You changed your profile and have not saved yet.')), {
+        largura: 540, prioridade: true,
+        acoes: [{ texto: T('Continuar editando', 'Keep editing'), tipo: 'sec', valor: 'ficar' }, { texto: T('Sair sem salvar', 'Leave without saving'), tipo: 'perigo', valor: 'sair' }, { texto: para ? T('Salvar para ', 'Save for ') + quem : T('Salvar e sair', 'Save and leave'), valor: 'salvar' }],
+        aoFechar: decidir,
+      });
+    }));
     const m = U.modal(para ? T('Perfil para ', 'Profile for ') + quem : T('Seu perfil', 'Your profile'), corpo, {
-      largura: 1160, classe: 'perfil-modal' + (para ? ' pf-exc' : ''), som: ['perfil-abrir', 'perfil-fechar'],
+      largura: 1160, classe: 'perfil-modal' + (para ? ' pf-exc' : ''), som: ['perfil-abrir', 'perfil-fechar'], antesFechar,
       acoes: [...(para && para.meuExc ? [{ texto: T('Voltar ao público', 'Back to public'), tipo: 'perigo', valor: 'apagar' }] : []), { texto: T('Cancelar', 'Cancel'), tipo: 'sec', valor: false }, { texto: para ? T('Salvar para ', 'Save for ') + quem : T('Salvar perfil', 'Save profile'), valor: true }],
       aoFechar: async (v) => {
         P.pararPrevia(); offGl();

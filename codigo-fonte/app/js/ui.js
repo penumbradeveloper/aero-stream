@@ -759,7 +759,9 @@
     e.stopImmediatePropagation(); e.preventDefault();
     pilhaEsc[pilhaEsc.length - 1].fechar(e);
   }, true);
-  U.modal = (titulo, conteudo, { largura, acoes = [], aoFechar, som = ['janela-abrir', 'janela-fechar'], classe = '', prioridade = false } = {}) => {
+  // (1.0.17) antesFechar(): chamado quando a janela vai fechar SEM uma escolha (clique fora, Esc ou o X). Devolve false para continuar
+  // aberta, ou { valor } para fechar como se aquele botão tivesse sido apertado (ex.: "Salvar e sair"). Os botões de ação fecham direto.
+  U.modal = (titulo, conteudo, { largura, acoes = [], aoFechar, antesFechar, som = ['janela-abrir', 'janela-fechar'], classe = '', prioridade = false } = {}) => {
     const raiz = prioridade ? document.body : document.getElementById('modais'); // (0.6.0) prioridade: por cima de tudo (chamada, sala, menus)
     const fundo = h('div', { class: 'fundo-modal' + (prioridade ? ' prioridade' : '') });
     const caixa = h('div', { class: 'modal vidro' + (classe ? ' ' + classe : ''), role: 'dialog', 'aria-modal': 'true', estilo: largura ? { width: `min(${largura}px, 100%)` } : {} });
@@ -770,10 +772,20 @@
       document.removeEventListener('keydown', tecla, true); sairEsc();
       setTimeout(() => { fundo.remove(); marcarModais(); aoFechar && aoFechar(valor); }, 260);
     };
-    const tecla = (e) => { if (e.key === 'Escape') { e.stopPropagation(); fechar(); } };
-    document.addEventListener('keydown', tecla, true); const sairEsc = U.pilhaEsc(() => fechar());
-    fundo.addEventListener('pointerdown', (e) => { if (e.target === fundo) fechar(); });
-    caixa.append(titulo ? h('div', { class: 'linha entre' }, h('h2', {}, titulo), U.btn('', { icone: 'fechar', tipo: 'sec', redondo: true, peq: true, titulo: A.T('Fechar', 'Close'), onclick: () => fechar(), mudo: true })) : null, h('div', { class: 'col', estilo: { 'margin-top': titulo ? '14px' : '0' } }, conteudo),
+    let perguntando = false;
+    const dispensar = async () => {
+      if (fechado || perguntando) return;
+      if (!antesFechar) { fechar(); return; }
+      perguntando = true; let r = true;
+      try { r = await antesFechar(); } catch (e) { r = true; }
+      perguntando = false;
+      if (r === false) return;
+      fechar(r && typeof r === 'object' ? r.valor : undefined);
+    };
+    const tecla = (e) => { if (e.key === 'Escape' && !perguntando) { e.stopPropagation(); dispensar(); } };
+    document.addEventListener('keydown', tecla, true); const sairEsc = U.pilhaEsc(() => dispensar());
+    fundo.addEventListener('pointerdown', (e) => { if (e.target === fundo) dispensar(); });
+    caixa.append(titulo ? h('div', { class: 'linha entre' }, h('h2', {}, titulo), U.btn('', { icone: 'fechar', tipo: 'sec', redondo: true, peq: true, titulo: A.T('Fechar', 'Close'), onclick: () => dispensar(), mudo: true })) : null, h('div', { class: 'col', estilo: { 'margin-top': titulo ? '14px' : '0' } }, conteudo),
       acoes.length ? h('div', { class: 'linha', estilo: { 'justify-content': 'flex-end', 'margin-top': '18px', 'flex-wrap': 'wrap' } }, acoes.map((a) => U.btn(a.texto, { tipo: a.tipo, icone: a.icone, onclick: () => (a.onclick ? a.onclick(fechar) : fechar(a.valor)) }))) : null);
     fundo.append(caixa); raiz.append(fundo); marcarModais();
     A.som.tocar(som[0]); // abriu: a bolha se forma
@@ -1404,6 +1416,7 @@
           U.btn(T('Tirar', 'Remove'), { tipo: 'sec', peq: true, onclick: () => salvar(null) }),
           U.btn(T('Salvar', 'Save'), { peq: true, onclick: () => salvar({ t: st.t, c: st.c, i: st.i, sn: st.sn }) }))));
     el.salvarPendente = () => (mudou() ? salvar({ t: st.t, c: st.c, i: st.i, sn: st.sn }, true) : Promise.resolve());
+    el.mudou = mudou; // (1.0.17) o editor de perfil pergunta antes de sair sem salvar
     return el;
   };
   U.abrirStatusPers = () => { let m = null; m = U.modal(A.T('Status personalizado', 'Custom status'), U.editorStatus(() => m && m.fechar()), { largura: '420px' }); };

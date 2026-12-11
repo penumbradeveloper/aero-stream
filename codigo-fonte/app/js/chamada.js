@@ -522,10 +522,35 @@
   const somDaTela = (sdp) => {
     const sec = String(sdp || '').split(/\r?\n(?=m=)/).filter((s) => s.startsWith('m=audio'))[1];
     const mid = sec && (/\r?\na=mid:(\S+)/.exec(sec) || [])[1];
-    return mid && S() && S()._somMusica ? S()._somMusica(sdp, [mid]) : sdp;
+    return telaComecaNitida(mid && S() && S()._somMusica ? S()._somMusica(sdp, [mid]) : sdp);
   };
-  // (1.0.0) esconder o IP é sempre ligado: a conexão passa só pelo retransmissor (TURN), então o outro lado nunca vê o seu endereço
-  const usarRelay = () => !!API.turn;
+  // (1.0.17) a tela da chamada começa NÍTIDA, como na sala: sem isto o WebRTC começava em ~0,3 Mb/s e subia devagar, e nesse começo a
+  // imagem ficava borrada e pequena. Só nas seções de TELA (a 1ª seção de vídeo é a câmera, que tem teto próprio) e só a taxa de partida:
+  // se a internet não aguentar, o controle de congestionamento desce sozinho
+  const TELA_INICIO_KBPS = 6000;
+  const telaComecaNitida = (sdp) => {
+    const secs = String(sdp || '').split(/\r?\n(?=m=)/); let nVideo = 0;
+    return secs.map((sec) => {
+      if (!sec.startsWith('m=video') || nVideo++ === 0) return sec;
+      const pts = new Set(); for (const m of sec.matchAll(/\na=rtpmap:(\d+) (H264|VP8|VP9|AV1|H265)\/90000/gi)) pts.add(m[1]);
+      const linhas = sec.split(/\r?\n/), saida = [];
+      for (const l of linhas) {
+        const f = /^a=fmtp:(\d+) /.exec(l);
+        if (f && pts.has(f[1]) && !/x-google-start-bitrate/.test(l)) { saida.push(l + ';x-google-start-bitrate=' + TELA_INICIO_KBPS); continue; }
+        saida.push(l);
+        const r = /^a=rtpmap:(\d+) /.exec(l);
+        if (r && pts.has(r[1]) && !linhas.some((x) => x.startsWith('a=fmtp:' + r[1] + ' '))) saida.push('a=fmtp:' + r[1] + ' x-google-start-bitrate=' + TELA_INICIO_KBPS);
+      }
+      return saida.join('\r\n');
+    }).join('\r\n');
+  };
+  CH._telaComecaNitida = telaComecaNitida; // (para os testes)
+  // (1.0.17) DIRETO (P2P) primeiro, como na sala: a imagem e a voz vão de um PC para o outro, sem dar a volta pelo retransmissor (TURN).
+  // Pelo TURN tudo passava por um servidor no meio: mais atraso, e a estimativa de banda ficava baixa mesmo com as duas internets boas (a
+  // qualidade caía sem motivo). O TURN continua na lista: quando a rede não deixa a conexão direta (CGNAT, firewall de empresa/escola), o
+  // próprio ICE usa ele sozinho. Só vai direto para o TURN quem já falhou com essa pessoa nesta chamada (refazerPar).
+  // (Na conexão direta, quem está na chamada com você consegue ver o seu IP, como em qualquer chamada P2P.)
+  const usarRelay = (codigo) => !!(API.turn && ch && ch.relayPara && ch.relayPara.has(codigo));
   function criarPar(e, d) {
     // (0.6.0) UMA conexão por pessoa: se ela saiu e voltou (e o aviso de saída se perdeu), a conexão antiga sai e fica só a nova
     for (const p of [...ch.pares.values()]) if (p.codigo === e.de && p.chave !== e.de + '/' + e.deDev) removerPar(p, { semSom: true });
@@ -629,9 +654,13 @@
   // (1.0.7) a voz parou de chegar com a conexão ainda "ligada" (a internet oscilou, o celular trocou de antena ou de Wi-Fi): o navegador só
   // percebe depois de 5 a 10 s, e era esse o "a voz trava e volta uns 5 s depois". A voz chega sempre (~50 pacotes por segundo, até com o
   // microfone mudo), então 2 s sem nenhum pacote já é queda: refaz o caminho na hora (o caminho velho segue valendo até o novo ficar pronto)
-  function vozParada(par, aud) {
+  // (1.0.17) ...mas só quando o CAMINHO parou: "bytes" é tudo o que chega pela conexão (voz, relatórios, testes do ICE). Se a voz parou e o
+  // resto continua chegando, o caminho está vivo (o microfone do outro lado sumiu, por exemplo) e refazê-lo só cortava o som de novo a cada 6 s
+  function vozParada(par, aud, bytes) {
     if (aud < 0 || !par.anunciado) return;
-    par.audParado = par.audAnt != null && aud === par.audAnt && aud > 0 ? (par.audParado || 0) + 1 : 0;
+    const caminhoParado = !(bytes > 0) || (par.bytesAnt != null && bytes === par.bytesAnt);
+    par.bytesAnt = bytes;
+    par.audParado = par.audAnt != null && aud === par.audAnt && aud > 0 && caminhoParado ? (par.audParado || 0) + 1 : 0;
     par.audAnt = aud;
     if (par.audParado < 2 || par.caiuDesde || Date.now() - (par.reinicioRapido || 0) < 6000) return;
     par.reinicioRapido = Date.now();
@@ -729,14 +758,45 @@
   // PROCESSADOR: num iGPU Intel ou com um jogo aberto a tela virava "slideshow" (2-3 fps).
   function preferirTela(tr) { if (tr && A.gpu && A.codec) A.codec.preferir(tr, { pref: A.gpu.codecAtual() }); }
   // (0.6.8) o som na frente: a voz e o som da tela com prioridade alta, a tela com prioridade baixa (quando falta banda, a tela cede primeiro)
+  // (1.0.17) e a CÂMERA com teto: sem ele o Chromium mandava até ~2,5 Mb/s de 720p para CADA pessoa (a chamada é uma conexão por pessoa).
+  // Numa chamada de 4 com câmera eram ~7,5 Mb/s de envio só de câmera: no Wi-Fi isso enchia a fila de envio e a voz travava e voltava.
+  // Agora ~1 Mb/s com uma pessoa, menos quanto mais gente (a câmera ainda fica nítida: o Chromium desce o tamanho antes de borrar)
+  const tetoCamKbps = () => { const n = ch ? Math.max(1, ch.pares.size) : 1; return Math.round(Math.max(250, Math.min(1000, 1500 / n))); };
   function prioridades(par) {
-    if (par.prioOk || !par.tr) return;
+    if (!par.tr) return;
+    const teto = tetoCamKbps();
+    if (par.prioOk === teto) return;
     let ok = true;
     for (const [papel, prio] of [['voz', 'high'], ['somTela', 'high'], ['tela', 'high'], ['cam', 'low']]) {
       const sd = par.tr[papel] && par.tr[papel].sender; if (!sd) { ok = false; continue; }
-      try { const p = sd.getParameters(); if (!p.encodings || !p.encodings.length) { ok = false; continue; } p.encodings[0].priority = prio; p.encodings[0].networkPriority = prio; sd.setParameters(p).catch(() => {}); } catch (_) { ok = false; }
+      try {
+        const p = sd.getParameters(); if (!p.encodings || !p.encodings.length) { ok = false; continue; }
+        const e = p.encodings[0]; e.priority = prio; e.networkPriority = prio;
+        if (papel === 'cam') { e.maxBitrate = teto * 1000; e.maxFramerate = 30; }
+        sd.setParameters(p).catch(() => {});
+      } catch (_) { ok = false; }
     }
-    par.prioOk = ok;
+    par.prioOk = ok ? teto : 0;
+  }
+  // (1.0.17) FOLGA DA VOZ: num Wi-Fi que oscila, os pacotes chegam em rajadas; com a folga mínima de sempre o som "acaba" no buraco e o
+  // navegador inventa um pedaço (a voz trava e volta). Vendo isso (mais de 2% do som inventado no último segundo), a folga da voz dessa pessoa
+  // sobe aos poucos (até 0,25 s); com 15 s limpos ela volta a descer até o normal. Só para quem tem a rede ruim: os outros não ganham atraso
+  function folgaVoz(par, stats) {
+    let conc = 0, tot = 0;
+    stats.forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'audio') { conc += x.concealedSamples || 0; tot += x.totalSamplesReceived || 0; } });
+    const a = par.vozAnt; par.vozAnt = { conc, tot };
+    if (!a || tot <= a.tot) return;
+    const taxa = (conc - a.conc) / (tot - a.tot), ant = par.folgaVoz || 0;
+    let nova = ant;
+    if (taxa > 0.02) { par.vozLimpo = 0; nova = Math.min(250, ant + 40); }
+    else if ((par.vozLimpo = (par.vozLimpo || 0) + 1) >= 15 && ant > 0) { par.vozLimpo = 0; nova = Math.max(0, ant - 40); }
+    if (nova === ant) return;
+    par.folgaVoz = nova;
+    if (nova && !ant) A.log.info('chamada: a voz de', par.codigo, 'está falhando; mais folga para ela');
+    for (const papel of ['voz', 'somTela']) {
+      const r = par.tr && par.tr[papel] && par.tr[papel].receiver; if (!r) continue;
+      try { if ('jitterBufferTarget' in r) r.jitterBufferTarget = nova || null; } catch (_) { /* navegador sem suporte */ }
+    }
   }
   // QUEM RECEBE: a imagem do H.264 da placa não se conserta sozinha depois de um pacote perdido (fica "derretida" até o próximo quadro
   // inteiro, que pode demorar muito). Viu perda na tela ou na câmera de alguém: pede a essa pessoa um quadro inteiro (no máximo a cada 3 s)
@@ -1466,9 +1526,12 @@
     for (const par of ch.pares.values()) {
       if (par.pc.connectionState !== 'connected') continue;
       let aud = -1;
-      try { const r = await par.pc.getStats(); aud = 0; r.forEach((x) => { if (x.type === 'candidate-pair' && x.nominated && x.currentRoundTripTime != null) par.rtt = x.currentRoundTripTime * 1000; if (x.type === 'inbound-rtp' && x.kind === 'audio') aud += x.packetsReceived || 0; }); } catch (_) { /* ok */ }
-      vozParada(par, aud);
-      if (pesado) { if (ch && ch.tela) prioridades(par); vigiarPerda(par); vigiarVerde(par); vigiarPreto(par); vigiarCongelada(par); } // (só com a tela no ar, como antes)
+      let bytes = 0, rx = null;
+      try { const r = await par.pc.getStats(); aud = 0; rx = r; r.forEach((x) => { if (x.type === 'candidate-pair' && x.nominated) { if (x.currentRoundTripTime != null) par.rtt = x.currentRoundTripTime * 1000; bytes += x.bytesReceived || 0; } if (x.type === 'inbound-rtp' && x.kind === 'audio') aud += x.packetsReceived || 0; }); } catch (_) { /* ok */ }
+      vozParada(par, aud, bytes);
+      if (rx) folgaVoz(par, rx);
+      prioridades(par); // (1.0.17) a voz na frente sempre (antes só com a minha tela no ar)
+      if (pesado) { vigiarPerda(par); vigiarVerde(par); vigiarPreto(par); vigiarCongelada(par); } // (só com a tela no ar, como antes)
       if (par.rtt && (!melhor || par.rtt < melhor)) melhor = par.rtt;
     }
     if (!ch || !ch.ui) return;

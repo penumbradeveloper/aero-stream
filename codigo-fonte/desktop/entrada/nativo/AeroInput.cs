@@ -186,6 +186,7 @@ static class AeroInput
     {
         string[] p = linha.Split(new char[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
         if (p.Length == 0) return;
+        if (p[0] != "r" && p[0] != "px") PrecisaVigiar(); // (1.0.17) alguém está controlando: liga os ganchos (desligam sozinhos 30 s depois)
         switch (p[0])
         {
             case "mr": if (p.Length >= 3) Mouse(N(p, 1), N(p, 2), 0, MOVE); break;
@@ -229,16 +230,38 @@ static class AeroInput
     [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern int GetMessage(out MSG msg, IntPtr hWnd, uint min, uint max);
     [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string nome);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")] static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool PeekMessage(out MSG msg, IntPtr hWnd, uint min, uint max, uint remover);
+    [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
     static GanchoProc ganchoMouse, ganchoTeclado; // guardados: o coletor de lixo não pode levar
-    static long ultimoHost = 0;
     static readonly object travaSaida = new object();
-    static void AvisarHost()
+    // (1.0.17) O gancho de baixo nível segura TODA tecla e todo clique do Windows até ele responder. Antes ele escrevia "HOST" na saída
+    // (com trava e Flush) de dentro do gancho: com o Aero demorando para ler (PC fraco, horas de call) a escrita esperava, e com ela o
+    // teclado e o mouse do sistema inteiro (tecla Windows, Alt+Tab e Ctrl+C/V paravam de funcionar). Agora o gancho só marca a hora e
+    // volta na hora; quem escreve é outra thread (VigiarSaida). E os ganchos só existem enquanto alguém controla este PC.
+    static int hostMexeu = 0;
+    static void AvisarHost() { Interlocked.Exchange(ref hostMexeu, 1); }
+    const uint WM_LIGAR = 0x8001, WM_DESLIGAR = 0x8002; // WM_APP + 1/2, para a thread dos ganchos
+    static volatile uint idVigia = 0;
+    static int ganchosLigados = 0, ultimoComando = 0;
+    static IntPtr hMouse = IntPtr.Zero, hTeclado = IntPtr.Zero;
+    static void PrecisaVigiar()
     {
-        long agora = Environment.TickCount;
-        if (agora - Interlocked.Read(ref ultimoHost) < 100) return;
-        Interlocked.Exchange(ref ultimoHost, agora);
-        lock (travaSaida) { try { Console.Out.WriteLine("HOST"); Console.Out.Flush(); } catch (Exception) { } }
+        Interlocked.Exchange(ref ultimoComando, Environment.TickCount);
+        if (Interlocked.CompareExchange(ref ganchosLigados, 1, 0) == 0 && idVigia != 0) PostThreadMessage(idVigia, WM_LIGAR, IntPtr.Zero, IntPtr.Zero);
+    }
+    static void VigiarSaida()
+    {
+        while (true)
+        {
+            Thread.Sleep(100);
+            if (Interlocked.Exchange(ref hostMexeu, 0) == 1) lock (travaSaida) { try { Console.Out.WriteLine("HOST"); Console.Out.Flush(); } catch (Exception) { } }
+            // ninguém controla há 30 s: tira os ganchos (o próximo comando liga de novo)
+            if (Volatile.Read(ref ganchosLigados) == 1 && unchecked(Environment.TickCount - Volatile.Read(ref ultimoComando)) > 30000
+                && Interlocked.CompareExchange(ref ganchosLigados, 0, 1) == 1) PostThreadMessage(idVigia, WM_DESLIGAR, IntPtr.Zero, IntPtr.Zero);
+        }
     }
     // mouse: movimento só conta a partir de 3 px (a tremida do sensor não tira o controle do amigo); clique e roda contam na hora
     static int ultX = int.MinValue, ultY = int.MinValue;
@@ -259,9 +282,26 @@ static class AeroInput
             return CallNextHookEx(IntPtr.Zero, n, w, l);
         };
         ganchoTeclado = (n, w, l) => { if (n >= 0 && ((long)w == 0x100 || (long)w == 0x104) && (Marshal.ReadInt32(l, 8) & 0x10) == 0) AvisarHost(); return CallNextHookEx(IntPtr.Zero, n, w, l); };
-        SetWindowsHookEx(14, ganchoMouse, mod, 0);    // WH_MOUSE_LL
-        SetWindowsHookEx(13, ganchoTeclado, mod, 0);  // WH_KEYBOARD_LL
-        MSG msg; while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0) { } // os ganchos de baixo nível precisam de uma fila de mensagens
+        MSG msg;
+        PeekMessage(out msg, IntPtr.Zero, 0, 0, 0); // cria a fila desta thread antes de alguém mandar WM_LIGAR
+        idVigia = GetCurrentThreadId();
+        if (Volatile.Read(ref ganchosLigados) == 1) PostThreadMessage(idVigia, WM_LIGAR, IntPtr.Zero, IntPtr.Zero); // (comando chegou antes)
+        // os ganchos de baixo nível são chamados nesta thread, que precisa ficar só esperando mensagens
+        while (GetMessage(out msg, IntPtr.Zero, 0, 0) > 0)
+        {
+            if (msg.message == WM_LIGAR && hMouse == IntPtr.Zero)
+            {
+                ultX = ultY = int.MinValue;
+                hMouse = SetWindowsHookEx(14, ganchoMouse, mod, 0);    // WH_MOUSE_LL
+                hTeclado = SetWindowsHookEx(13, ganchoTeclado, mod, 0); // WH_KEYBOARD_LL
+            }
+            else if (msg.message == WM_DESLIGAR && Volatile.Read(ref ganchosLigados) == 0)
+            {
+                if (hMouse != IntPtr.Zero) UnhookWindowsHookEx(hMouse);
+                if (hTeclado != IntPtr.Zero) UnhookWindowsHookEx(hTeclado);
+                hMouse = hTeclado = IntPtr.Zero;
+            }
+        }
     }
 
     // ---- o jogo prendeu o mouse (mira)? cursor escondido ou preso num retângulo pequeno: avisa "MIRA 1"; voltou ao normal: "MIRA 0" ----
@@ -296,6 +336,7 @@ static class AeroInput
         IniciarVigem(args.Length > 0 ? args[0] : "-");
         lock (travaSaida) { Console.Out.WriteLine("AERO 1 1 " + (gamepadOk ? "1" : "0") + " " + (motivo.Length > 0 ? motivo : "-")); Console.Out.Flush(); }
         Thread vigia = new Thread(VigiarHost); vigia.IsBackground = true; vigia.Start();
+        Thread saida = new Thread(VigiarSaida); saida.IsBackground = true; saida.Start();
         Thread mira = new Thread(VigiarMira); mira.IsBackground = true; mira.Start();
         string linha;
         try

@@ -25,3 +25,7 @@ android.properties
 # (1.0.3) a configuração do Firebase do app do Android vem de um segredo do repositório na hora de compilar
 google-services.json
 desktop/extra/
+# (1.0.16) cópia de segurança no repositório PRIVADO: as chaves e as anotações entram aqui (o código público tira essas pastas)
+!chaves-privadas/
+!chaves-privadas/*
+__pycache__/

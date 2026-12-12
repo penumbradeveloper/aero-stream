@@ -355,7 +355,11 @@
       if (!ch.anunciados.has(e.de)) { ch.anunciados.add(e.de); A.som.tocar(A.extras ? A.extras.somEntrou(e.de) : 'cham-entrou'); }
       // a oferta dele já chegou (cruzou com o "entrar"): seguimos com ela. (0.7.4) Mas se a conexão com ele está caída, o "entrar" é ele
       // refazendo a conexão do zero: a velha sai e começa uma nova (antes era ignorado e os dois ficavam presos numa conexão morta)
-      if (par && !(par.caiuDesde || Date.now() - par.criado > 15000)) return;
+      // (1.0.19) "relay": o outro lado não conseguiu a direta comigo; a conexão nova vai pelo retransmissor dos dois lados
+      if (d.relay && API.turn) (ch.relayPara = ch.relayPara || new Set()).add(e.de);
+      // (1.0.19) um "refazer" sempre vale: do lado de lá a conexão já foi jogada fora (antes, se a daqui tinha menos de 15 s, era ignorado e
+      // os dois ficavam esperando uma oferta que não vinha)
+      if (par && !d.refazer && !(par.caiuDesde || Date.now() - par.criado > 15000)) return;
       // (1.0.8) "refazer": do lado de lá a conexão já foi jogada fora; a daqui, mesmo parecendo ligada, não leva a lugar nenhum
       if (par && par.pc.connectionState === 'connected' && !d.refazer) return;
       if (par) { removerPar(par, { semSom: true }); par = null; }
@@ -401,7 +405,8 @@
       // (1.0.8) a conexão daqui já fechou (o navegador a matou sem avisar): não há caminho para refazer, então pede uma conexão nova
       if (par.pc.signalingState === 'closed' || par.pc.connectionState === 'closed') { refazerPar(par); return; }
       if (par.pc.connectionState !== 'connected' && par.pc.signalingState === 'stable') await ofertar(par, true);
-    } else if (d.t === 'estado' && par) { lerEstado(par, d); pintarTudo(); }
+    } else if (d.t === 'direta' && par) { if (d.ok) viraDireta(par); else aceitarDireta(par); } // (1.0.19) o outro lado puxou a volta para a direta
+    else if (d.t === 'estado' && par) { lerEstado(par, d); pintarTudo(); }
     else if (d.t === 'ms' && par) msDoPar(par, d.v);
     else if (d.t === 'quadro' && par) mandarQuadro(par, d.papel === 'cam' ? 'cam' : 'tela'); // (0.6.1) a imagem quebrou do lado de lá: um quadro inteiro
     else if (d.t === 'verde' && par && par.pj) S().sinalDaChamada(par.pj, { verde: 1 });
@@ -562,7 +567,14 @@
     par.modo = d.modo === 'jogo' ? 'jogo' : 'tela'; par.cor = corOk(d.cor);
     ch.pares.set(par.chave, par); par.criado = Date.now();
     // (0.6.9) quem não conectou em 25 s sai da lista (antes só saía quem caiu DEPOIS de conectar; quem nunca conectou ficava na tela para sempre)
-    par.conectarT = setTimeout(() => { if (ch && ch.pares.get(par.chave) === par && pc.connectionState !== 'connected') { removerPar(par); vigiarSozinho(); } }, 25000);
+    // (1.0.19) a conexão DIRETA não pegou em 7 s (rede que não deixa: CGNAT, firewall, Wi-Fi de condomínio): refaz pelo retransmissor (TURN),
+    // nos dois lados. Na 1.0.17/1.0.18 a pessoa só saía da tela aos 25 s e ninguém tentava de novo: era o "meus amigos não aparecem na call"
+    const semRelay = !relay && API.turn;
+    par.conectarT = setTimeout(() => {
+      if (!ch || ch.pares.get(par.chave) !== par || pc.connectionState === 'connected') return;
+      if (semRelay) { A.log.aviso('chamada: a conexão direta com', par.codigo, 'não pegou: indo pelo retransmissor'); refazerPar(par); return; }
+      removerPar(par); vigiarSozinho();
+    }, semRelay ? 7000 : 25000);
     pc.onicecandidate = (ev) => { if (ev.candidate) sinal(par.codigo, par.dev, { t: 'ice', c: ev.candidate.toJSON() }); };
     pc.ontrack = (ev) => {
       const papel = papelDe(pc, ev.transceiver);
@@ -597,12 +609,15 @@
           if (par.tela) setTimeout(() => { if (ch && ch.pares.get(par.chave) === par) { par.pediuQuadro = Date.now(); pedirQuadro(par, 'tela', par.rxJogo || (par.tr && par.tr.tela)); } }, 250);
         }
         par.caiuDesde = 0; par.refez = false; par.sinalAposQueda = 0;
+        if (par.relay) agendarDireta(par, DIRETA_PRIMEIRA_MS);
         if (ch.saindo) { ch.saindo = false; pararToque(); }
         if (!par.anunciado) { par.anunciado = true; if (!ch.anunciados) ch.anunciados = new Set(); if (!ch.anunciados.has(par.codigo)) { ch.anunciados.add(par.codigo); A.som.tocar(A.extras ? A.extras.somEntrou(par.codigo) : 'cham-entrou'); } } // (0.7.0) outra pessoa entrou
         if (!ch.inicio) ch.inicio = Date.now();
         clearTimeout(ch.sozinhoT);
       }
       if ((pc.connectionState === 'disconnected' || pc.connectionState === 'failed') && par.anunciado) recuperar(par);
+      // (1.0.19) a direta falhou antes de ligar: vai já pelo retransmissor (sem esperar os 7 s)
+      else if (pc.connectionState === 'failed' && !par.anunciado && semRelay) { clearTimeout(par.conectarT); A.log.aviso('chamada: a conexão direta com', par.codigo, 'falhou: indo pelo retransmissor'); refazerPar(par); return; }
       pintarTudo();
     };
     // (0.7.6) os canais do modo jogo (combinados dos dois lados, sem negociação: quem tem uma versão antiga só não usa): 'ctl' confiável
@@ -650,9 +665,51 @@
     const { codigo, dev } = par;
     if (relay && API.turn) (ch.relayPara = ch.relayPara || new Set()).add(codigo); // a direta não deu: a conexão nova vai pelo retransmissor
     removerPar(par, { semSom: true });
-    sinal(codigo, dev, { t: 'entrar', refazer: 1, ...meuEstado() });
+    sinal(codigo, dev, { t: 'entrar', refazer: 1, ...(ch.relayPara && ch.relayPara.has(codigo) ? { relay: 1 } : {}), ...meuEstado() });
     vigiarSozinho();
   }
+  // (1.0.19) DE VOLTA PARA A DIRETA: indo pelo retransmissor, a chamada tenta de novo a conexão direta (P2P) de tempos em tempos (20 s depois
+  // de conectar, depois a cada 2 min). Só um dos lados puxa (o de chave menor, para as ofertas não se cruzarem): os dois passam a aceitar a
+  // direta e refazem o caminho (ICE). O retransmissor continua na lista, então o caminho velho segue até o novo ficar pronto e, se a direta
+  // ainda não der, ele continua pelo retransmissor sem cair. Quando o caminho escolhido não é mais o retransmissor, volta a ser P2P
+  const DIRETA_PRIMEIRA_MS = 20000, DIRETA_DE_NOVO_MS = 120000;
+  function agendarDireta(par, ms) {
+    clearTimeout(par.diretaT);
+    if (!ch || (eu().codigo + '/' + H.dev) > par.chave) return; // o outro lado é quem puxa
+    par.diretaT = setTimeout(() => tentarDireta(par).catch(() => {}), ms);
+  }
+  async function caminhoDireto(pc) {
+    const st = await pc.getStats(); let par = null;
+    st.forEach((x) => { if (x.type === 'transport' && x.selectedCandidatePairId) par = st.get(x.selectedCandidatePairId); });
+    if (!par) st.forEach((x) => { if (!par && x.type === 'candidate-pair' && x.nominated && x.state === 'succeeded') par = x; });
+    if (!par) return null;
+    const l = st.get(par.localCandidateId), r = st.get(par.remoteCandidateId);
+    return !!(l && r && l.candidateType !== 'relay' && r.candidateType !== 'relay');
+  }
+  async function tentarDireta(par) {
+    if (!ch || ch.pares.get(par.chave) !== par || !par.relay || par.pc.connectionState !== 'connected') return;
+    if (par.pc.signalingState !== 'stable' || !H.pronto) { agendarDireta(par, 10000); return; }
+    aceitarDireta(par);
+    sinal(par.codigo, par.dev, { t: 'direta' });
+    cadeia = cadeia.then(async () => { if (ch && ch.pares.get(par.chave) === par && par.pc.signalingState === 'stable') await ofertar(par, true); }).catch(() => {});
+    setTimeout(() => conferirDireta(par).catch(() => {}), 10000);
+  }
+  function aceitarDireta(par) {
+    try { par.pc.setConfiguration({ ...par.pc.getConfiguration(), iceTransportPolicy: 'all' }); } catch (_) { /* fica como está */ }
+    par.tentouDireta = true;
+  }
+  async function conferirDireta(par) {
+    if (!ch || ch.pares.get(par.chave) !== par || !par.relay) return;
+    const direto = par.pc.connectionState === 'connected' && (await caminhoDireto(par.pc));
+    if (direto) { viraDireta(par); sinal(par.codigo, par.dev, { t: 'direta', ok: 1 }); }
+    else agendarDireta(par, DIRETA_DE_NOVO_MS);
+  }
+  function viraDireta(par) {
+    if (!par.relay) return;
+    par.relay = false; if (ch.relayPara) ch.relayPara.delete(par.codigo);
+    A.log.info('chamada: voltou para a conexão direta (P2P) com', par.codigo);
+  }
+  CH._tentarDireta = (chave) => { const p = ch && ch.pares.get(chave); return p ? tentarDireta(p) : null; };
   // (1.0.7) a voz parou de chegar com a conexão ainda "ligada" (a internet oscilou, o celular trocou de antena ou de Wi-Fi): o navegador só
   // percebe depois de 5 a 10 s, e era esse o "a voz trava e volta uns 5 s depois". A voz chega sempre (~50 pacotes por segundo, até com o
   // microfone mudo), então 2 s sem nenhum pacote já é queda: refaz o caminho na hora (o caminho velho segue valendo até o novo ficar pronto)
@@ -943,7 +1000,7 @@
   const trocar = (papel, trilha) => { for (const par of ch.pares.values()) if (par.tr[papel]) par.tr[papel].sender.replaceTrack(trilha).catch(() => {}); };
   async function soltarIce(par) { const l = par.ice.splice(0); for (const c of l) await par.pc.addIceCandidate(c).catch(() => {}); }
   function removerPar(par, { semSom = false } = {}) {
-    clearTimeout(par.caiuT); clearTimeout(par.conectarT); clearTimeout(par.ofertaT);
+    clearTimeout(par.caiuT); clearTimeout(par.conectarT); clearTimeout(par.ofertaT); clearTimeout(par.diretaT);
     soltarJogo(par);
     const tocouEntrar = par.anunciado || !!(ch && ch.anunciados && ch.anunciados.has(par.codigo));
     if (!semSom && ch && ch.anunciados) ch.anunciados.delete(par.codigo); // saiu de verdade: se voltar, o som de entrar toca de novo

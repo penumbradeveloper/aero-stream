@@ -138,6 +138,30 @@ public class AeroNotif extends Plugin {
         } catch (Exception e) { /* sem sensor */ }
     }
 
+    // (1.0.20) o tipo de cada saída de som, como o app conhece
+    private static String tipoSaida(int t) {
+        if (t == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) return "falante";
+        if (t == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) return "ouvido";
+        if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || (Build.VERSION.SDK_INT >= 26 && t == AudioDeviceInfo.TYPE_USB_HEADSET)) return "fio";
+        if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || (Build.VERSION.SDK_INT >= 31 && (t == AudioDeviceInfo.TYPE_BLE_HEADSET || t == AudioDeviceInfo.TYPE_BLE_SPEAKER))) return "bt";
+        return null;
+    }
+    // (1.0.20) plugou ou tirou um fone (ou o Bluetooth conectou): avisa o app na hora, para ele escolher a saída de novo
+    private android.media.AudioDeviceCallback vigiaSaidas = null;
+    private void vigiarSaidas(AudioManager am) {
+        if (vigiaSaidas != null) return;
+        vigiaSaidas = new android.media.AudioDeviceCallback() {
+            @Override public void onAudioDevicesAdded(AudioDeviceInfo[] d) { notifyListeners("somSaidas", new JSObject()); }
+            @Override public void onAudioDevicesRemoved(AudioDeviceInfo[] d) { notifyListeners("somSaidas", new JSObject()); }
+        };
+        try { am.registerAudioDeviceCallback(vigiaSaidas, new android.os.Handler(android.os.Looper.getMainLooper())); } catch (Exception e) { vigiaSaidas = null; }
+    }
+    private void pararVigiaSaidas(AudioManager am) {
+        if (vigiaSaidas == null) return;
+        try { am.unregisterAudioDeviceCallback(vigiaSaidas); } catch (Exception e) { /* ok */ }
+        vigiaSaidas = null;
+    }
+
     @PluginMethod
     public void vivaVoz(PluginCall call) {
         final boolean on = Boolean.TRUE.equals(call.getBoolean("on", false)), fim = Boolean.TRUE.equals(call.getBoolean("fim", false));
@@ -153,39 +177,71 @@ public class AeroNotif extends Plugin {
             }
         } catch (Exception e) { /* ok */ }
         final boolean alto = Boolean.TRUE.equals(call.getBoolean("alto", false));
-        boolean ok = true;
-        // (1.0.12) começo da chamada: guarda os volumes para devolver no fim (o viva-voz sobe tudo ao máximo)
-        if (!fim && volGuardado == null) { try { volGuardado = new int[] { am.getStreamVolume(AudioManager.STREAM_VOICE_CALL), am.getStreamVolume(AudioManager.STREAM_MUSIC) }; } catch (Exception e) { volGuardado = null; } }
-        // (1.0.12) modo chamada (som no ouvido, sem fone): o sensor de proximidade apaga a tela ao encostar no rosto, como numa ligação comum
-        proximidade(getContext(), !fim && !on && !fone);
+        // (1.0.20) POR ONDE SAI O SOM: "auto" (Bluetooth > fone com fio > alto-falante), "autoOuvido" (Bluetooth > fone com fio > ouvido),
+        // ou o que a pessoa escolheu na janelinha: "falante", "ouvido", "fio", "bt". Antes o viva-voz (ligado por padrão) escolhia o alto-falante
+        // À FORÇA no Android 12+, e o fone com fio (ou Bluetooth) plugado era ignorado
+        String saida = call.getString("saida", null);
+        if (saida == null) saida = on ? "auto" : "autoOuvido"; // app antigo
+        String[] ordem;
+        switch (saida) {
+            case "falante": ordem = new String[] { "falante" }; break;
+            case "ouvido": ordem = new String[] { "ouvido" }; break;
+            case "fio": ordem = new String[] { "fio", "bt", "falante" }; break;
+            case "bt": ordem = new String[] { "bt", "fio", "falante" }; break;
+            case "autoOuvido": ordem = new String[] { "bt", "fio", "ouvido" }; break;
+            default: ordem = new String[] { "bt", "fio", "falante" };
+        }
+        boolean ok = true; String rota = null;
+        JSArray saidas = new JSArray();
         try {
-            if (fim) {
-                if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice(); else am.setSpeakerphoneOn(false);
-                if (am.getMode() == AudioManager.MODE_IN_COMMUNICATION) am.setMode(AudioManager.MODE_NORMAL); // (1.0.10) saiu da chamada: o som do celular volta ao normal (antes ficava no modo de chamada)
-            } else {
+            if (!fim) {
                 if (am.getMode() != AudioManager.MODE_IN_COMMUNICATION) am.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                if (Build.VERSION.SDK_INT >= 31) {
-                    if (on) {
-                        ok = false;
+                vigiarSaidas(am);
+            }
+            if (Build.VERSION.SDK_INT >= 31) {
+                java.util.List<AudioDeviceInfo> disp = am.getAvailableCommunicationDevices();
+                java.util.Set<String> vistos = new java.util.HashSet<>();
+                for (AudioDeviceInfo d : disp) { String k = tipoSaida(d.getType()); if (k != null && vistos.add(k)) { JSObject o = new JSObject(); o.put("k", k); o.put("nome", String.valueOf(d.getProductName())); saidas.put(o); } }
+                if (fim) am.clearCommunicationDevice();
+                else {
+                    AudioDeviceInfo alvo = null;
+                    for (String k : ordem) { for (AudioDeviceInfo d : disp) if (k.equals(tipoSaida(d.getType()))) { alvo = d; break; } if (alvo != null) break; }
+                    if (alvo != null) {
+                        rota = tipoSaida(alvo.getType());
                         AudioDeviceInfo atual = am.getCommunicationDevice();
-                        if (atual != null && atual.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) ok = true; // já está (conferido a cada pouco durante a chamada)
-                        else for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER) { ok = am.setCommunicationDevice(d); break; }
-                        // (1.0.8) alguns aparelhos recusam o jeito novo: vai pelo antigo, que continua valendo
-                        if (!ok) { try { am.setSpeakerphoneOn(true); ok = am.isSpeakerphoneOn(); } catch (Exception e2) { /* ok */ } }
-                    } else {
-                        // (1.0.11) modo chamada: escolhe o OUVIDO de propósito (só desfazer o alto-falante deixava o som onde o navegador tinha posto)
-                        ok = false;
-                        if (!fone) for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) if (d.getType() == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE) { ok = am.setCommunicationDevice(d); break; }
-                        if (!ok) { am.clearCommunicationDevice(); try { am.setSpeakerphoneOn(false); } catch (Exception e2) { /* ok */ } ok = true; }
-                    }
-                } else am.setSpeakerphoneOn(on);
-                // (1.0.12) viva-voz o mais alto possível: o volume da chamada e o de mídia (o som das vozes pode sair por qualquer um dos dois)
-                if (on && alto) {
-                    try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL), 0); } catch (Exception e) { /* ok */ }
-                    try { am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0); } catch (Exception e) { /* ok */ }
+                        ok = (atual != null && atual.getId() == alvo.getId()) || am.setCommunicationDevice(alvo);
+                        // (1.0.8) alguns aparelhos recusam o jeito novo para o alto-falante: vai pelo antigo, que continua valendo
+                        if (!ok && "falante".equals(rota)) { try { am.setSpeakerphoneOn(true); ok = am.isSpeakerphoneOn(); } catch (Exception e2) { /* ok */ } }
+                    } else { am.clearCommunicationDevice(); ok = true; }
+                }
+            } else {
+                boolean temBt = false, temFio = false;
+                for (AudioDeviceInfo d : am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                    int t = d.getType();
+                    if (t == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || t == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) temBt = true;
+                    if (t == AudioDeviceInfo.TYPE_WIRED_HEADSET || t == AudioDeviceInfo.TYPE_WIRED_HEADPHONES || (Build.VERSION.SDK_INT >= 26 && t == AudioDeviceInfo.TYPE_USB_HEADSET)) temFio = true;
+                }
+                for (String k : new String[] { "bt", "fio", "falante", "ouvido" }) {
+                    if (("bt".equals(k) && !temBt) || ("fio".equals(k) && !temFio) || ("ouvido".equals(k) && temFio)) continue;
+                    JSObject o = new JSObject(); o.put("k", k); o.put("nome", ""); saidas.put(o);
+                }
+                if (fim) { try { am.stopBluetoothSco(); am.setBluetoothScoOn(false); } catch (Exception e2) { /* ok */ } am.setSpeakerphoneOn(false); }
+                else {
+                    for (String k : ordem) { if (("bt".equals(k) && !temBt) || ("fio".equals(k) && !temFio)) continue; rota = k; break; }
+                    if ("bt".equals(rota)) { am.setSpeakerphoneOn(false); if (!am.isBluetoothScoOn()) { am.startBluetoothSco(); am.setBluetoothScoOn(true); } }
+                    else { try { if (am.isBluetoothScoOn()) { am.stopBluetoothSco(); am.setBluetoothScoOn(false); } } catch (Exception e2) { /* ok */ } am.setSpeakerphoneOn("falante".equals(rota)); }
                 }
             }
+            // (1.0.12) viva-voz o mais alto possível: o volume da chamada e o de mídia (o som das vozes pode sair por qualquer um dos dois)
+            if (!fim && alto && "falante".equals(rota)) {
+                try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, am.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL), 0); } catch (Exception e) { /* ok */ }
+                try { am.setStreamVolume(AudioManager.STREAM_MUSIC, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0); } catch (Exception e) { /* ok */ }
+            }
+            if (fim) { if (am.getMode() == AudioManager.MODE_IN_COMMUNICATION) am.setMode(AudioManager.MODE_NORMAL); pararVigiaSaidas(am); } // (1.0.10) o som do celular volta ao normal
         } catch (Exception e) { ok = false; }
+        // (1.0.12) modo chamada (som no ouvido): o sensor de proximidade apaga a tela ao encostar no rosto, como numa ligação comum
+        proximidade(getContext(), !fim && "ouvido".equals(rota));
+        r.put("saidas", saidas); if (rota != null) r.put("rota", rota);
         if (fim && volGuardado != null) { // a chamada acabou: os volumes voltam a ser os de antes
             try { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, volGuardado[0], 0); } catch (Exception e) { /* ok */ }
             try { am.setStreamVolume(AudioManager.STREAM_MUSIC, volGuardado[1], 0); } catch (Exception e) { /* ok */ }

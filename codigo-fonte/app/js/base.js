@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const A = (window.Aero = window.Aero || {});
-  A.versao = '1.0.19';
+  A.versao = '1.0.20';
   A.autor = 'Ryan Victtor';
 
   // ---------- plataforma ----------

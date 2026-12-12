@@ -1329,6 +1329,11 @@
   // quando o microfone reabre, então aplica de novo logo depois de entrar
   function vivaPlugin() { const N = A.plat.apk && window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.AeroNotif; return N && N.vivaVoz ? N : null; }
   function vivaLigado() { return A.cfg.v.vivaVoz !== false; }
+  // (1.0.20) por onde sai o som da chamada: "auto" (fone Bluetooth > fone com fio > alto-falante) é o padrão; quem tinha escolhido o modo
+  // chamada fica com "autoOuvido" (o fone ainda vem primeiro). Na janelinha a pessoa escolhe uma saída fixa: falante, ouvido, fio, bt
+  const SAIDAS = ['auto', 'autoOuvido', 'falante', 'ouvido', 'fio', 'bt'];
+  function saidaCel() { const v = A.cfg.v.saidaCel; return SAIDAS.includes(v) ? v : (A.cfg.v.vivaVoz === false ? 'autoOuvido' : 'auto'); }
+  let rotaCel = null, saidasCel = [];
   // (1.0.10) o viva-voz ainda ficava mudo em alguns celulares (Samsung, Android 16): o log da chamada guarda o estado do som do aparelho
   // (modo, saída, volumes) e o do app (motor de som, nível que está saindo) toda vez que muda, para achar a causa pelo relatório
   let vivaUlt = '';
@@ -1340,7 +1345,7 @@
     let nivel = 0;
     for (const par of ch.pares.values()) for (const so of Object.values(par.som || {})) { const m = so && so.medidor; if (!m) continue; const d = new Uint8Array(m.fftSize); m.getByteTimeDomainData(d); let q = 0; for (const v of d) { const x = (v - 128) / 128; q += x * x; } nivel = Math.max(nivel, Math.sqrt(q / d.length)); }
     const usos = Array.isArray(r.usos) ? (r.usos.includes(2) ? ' | vozes como chamada' : ' | vozes como mídia') + (r.aec === false ? ' (sem cancelador de eco)' : '') : '';
-    const txt = 'viva-voz ' + (on ? 'ligado' : 'desligado') + (r.ok === false ? ' (o aparelho recusou)' : '') + usos + ' | modo ' + (r.modo == null ? '?' : r.modo) + ' | saída ' + (r.disp == null ? (r.falante ? 'alto-falante' : '?') : DISP[r.disp] || ('tipo ' + r.disp)) + (r.fone ? ' | fone conectado' : '')
+    const txt = 'viva-voz ' + (on ? 'ligado' : 'desligado') + (r.rota ? ' | escolha ' + saidaCel() + ' -> ' + r.rota : '') + (r.ok === false ? ' (o aparelho recusou)' : '') + usos + ' | modo ' + (r.modo == null ? '?' : r.modo) + ' | saída ' + (r.disp == null ? (r.falante ? 'alto-falante' : '?') : DISP[r.disp] || ('tipo ' + r.disp)) + (r.fone ? ' | fone conectado' : '')
       + (r.maxVoz ? ' | volume da chamada ' + r.volVoz + '/' + r.maxVoz : '') + (r.maxMidia ? ' | volume de mídia ' + r.volMidia + '/' + r.maxMidia : '')
       + ' | som do app ' + (c ? c.state : 'sem motor') + (s && s.volume != null ? ' vol ' + Math.round(s.volume * 100) + '%' : '') + (s && s.porElemento ? ' pelo elemento' : '') + (nivel > 0.002 ? ' | chegando voz' : ' | sem voz chegando');
     const chave = txt.replace(/ \| chegando voz| \| sem voz chegando/, '');
@@ -1351,8 +1356,12 @@
   function vivaAplicar(on, fim, reabrir) {
     const N = vivaPlugin(); if (!N) return;
     try {
-      Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim, alto: !!(reabrir && on) })).then((r) => {
-        if (fim) { vivaUlt = ''; return; }
+      Promise.resolve(N.vivaVoz({ on: !!on, fim: !!fim, alto: !!(reabrir && on), saida: saidaCel() })).then((r) => {
+        if (fim) { vivaUlt = ''; rotaCel = null; return; }
+        if (r && Array.isArray(r.saidas)) saidasCel = r.saidas;
+        if (r && r.rota && r.rota !== rotaCel) { rotaCel = r.rota; document.querySelectorAll('.cham-viva').forEach(CH.pintarViva); }
+        // só o OUVIDO precisa das vozes como "chamada"; alto-falante, fone com fio e Bluetooth tocam também como mídia
+        if (r && r.rota) on = r.rota !== 'ouvido';
         if (reabrir && ch) trocarSaida(on, r);
         vivaLog(r, on);
       }).catch(() => {});
@@ -1374,7 +1383,7 @@
     }
   }
   CH.vivaVoz = (on) => {
-    A.cfg.v.vivaVoz = !!on; A.cfg.salvar();
+    A.cfg.v.vivaVoz = !!on; A.cfg.v.saidaCel = on ? 'falante' : 'ouvido'; A.cfg.salvar();
     if (ch) vivaAplicar(on, false, true);
     document.querySelectorAll('.cham-viva').forEach(CH.pintarViva);
     A.som.tocar('clique');
@@ -1382,14 +1391,37 @@
   // (1.0.5) o botão troca entre viva-voz (alto-falante) e modo chamada (som no ouvido), com o desenho de cada um; aparece na chamada aberta
   // e na faixa da chamada dentro da conversa
   CH.temViva = () => !!vivaPlugin();
+  const NOME_SAIDA = { falante: () => T('Alto-falante (viva-voz)', 'Speaker'), ouvido: () => T('Ouvido (modo chamada)', 'Earpiece (call mode)'), fio: () => T('Fone com fio', 'Wired headphones'), bt: () => T('Bluetooth', 'Bluetooth') };
+  const ICONE_SAIDA = { falante: 'vivaVoz', ouvido: 'telefone', fio: 'fones', bt: 'fones' };
   CH.pintarViva = (b) => {
-    const on = vivaLigado();
-    b.classList.toggle('ativo', on); b.setAttribute('aria-pressed', String(on));
-    const t = on ? T('Viva-voz (toque para ouvir pelo ouvido)', 'Speakerphone (tap to use the earpiece)') : T('Modo chamada, som no ouvido (toque para o viva-voz)', 'Call mode, earpiece (tap for speakerphone)');
+    const rota = rotaCel || (vivaLigado() ? 'falante' : 'ouvido');
+    b.classList.toggle('ativo', rota !== 'ouvido'); b.setAttribute('aria-pressed', String(rota !== 'ouvido'));
+    const t = T('Saída do som: ', 'Sound output: ') + NOME_SAIDA[rota]() + T(' (toque para escolher)', ' (tap to choose)');
     b.title = t; b.setAttribute('aria-label', t);
-    const ic = b.querySelector('.ic'); if (ic) ic.replaceWith(A.icone(on ? 'vivaVoz' : 'telefone', +(ic.getAttribute('width') || 20)));
+    const nome = ICONE_SAIDA[rota] || 'vivaVoz';
+    const ic = b.querySelector('.ic'); if (ic) ic.replaceWith(A.icone(nome, +(ic.getAttribute('width') || 20)));
   };
-  CH.botaoViva = (criar) => { if (!vivaPlugin()) return null; const b = criar('vivaVoz', '', () => CH.vivaVoz(!vivaLigado())); b.classList.add('cham-viva'); CH.pintarViva(b); return b; };
+  // (1.0.20) a janelinha: escolher por onde sai o som (automático, alto-falante, ouvido e, quando conectados, fone com fio e Bluetooth)
+  CH.escolherSaida = (ev) => {
+    const atual = saidaCel(), tem = new Set(saidasCel.map((x) => x.k));
+    const nomeBt = (saidasCel.find((x) => x.k === 'bt' && x.nome && x.nome !== 'null') || {}).nome;
+    const escolher = (v) => { A.cfg.v.saidaCel = v; if (v === 'falante' || v === 'ouvido') A.cfg.v.vivaVoz = v === 'falante'; A.cfg.salvar(); if (ch) vivaAplicar(v !== 'ouvido' && v !== 'autoOuvido', false, true); A.som.tocar('clique'); };
+    const it = (v, texto, icone) => ({ texto: (atual === v ? '✓ ' : '') + texto, icone, sel: atual === v, onclick: () => escolher(v) });
+    A.ui.menuContexto(ev, [
+      it('auto', T('Automático (fone quando conectado)', 'Automatic (headphones when connected)'), 'vivaVoz'),
+      it('falante', NOME_SAIDA.falante(), 'vivaVoz'),
+      it('ouvido', NOME_SAIDA.ouvido(), 'telefone'),
+      tem.has('fio') ? it('fio', NOME_SAIDA.fio(), 'fones') : null,
+      tem.has('bt') ? it('bt', 'Bluetooth' + (nomeBt ? ': ' + nomeBt : ''), 'fones') : null,
+    ].filter(Boolean));
+  };
+  CH.botaoViva = (criar) => { if (!vivaPlugin()) return null; const b = criar('vivaVoz', '', (e) => CH.escolherSaida(e && e.currentTarget ? e : { ancora: b, type: 'click', currentTarget: b })); b.classList.add('cham-viva'); CH.pintarViva(b); return b; };
+  // (1.0.20) plugou ou tirou um fone, ou o Bluetooth conectou: escolhe a saída de novo na hora
+  let ouvindoSaidas = false;
+  A.evt.on('chamada:entrou', () => {
+    const N = vivaPlugin(); if (!N || !N.addListener || ouvindoSaidas) return; ouvindoSaidas = true;
+    try { N.addListener('somSaidas', () => { if (ch) setTimeout(() => { if (ch) vivaAplicar(vivaLigado(), false, true); }, 400); }); } catch (_) { /* ok */ }
+  });
   // (1.0.7) celular: a chamada continua com o Aero em segundo plano (o Android congelava o app e a pessoa caía ao abrir outra coisa).
   // Liga depois do microfone (o Android 14 só deixa segurar o microfone em segundo plano com a permissão já dada)
   const fundoCel = (on) => { const N = vivaPlugin(); if (!N || !N.emChamada) return; try { Promise.resolve(N.emChamada({ on: !!on, titulo: on ? T('Em chamada no Aero', 'In an Aero call') : '' })).catch(() => {}); } catch (e) { /* ok */ } };

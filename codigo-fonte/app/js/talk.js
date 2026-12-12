@@ -17,7 +17,7 @@
     return { sistema: 'outro', texto: '' };
   };
   // (1.0.1) quem fala na faixa da chamada: com o anel de fala, ele sai suave e para quando a pessoa se cala
-  const falaEm = (el, on) => { if (A.extras && A.extras.fala) A.extras.fala(el, on); else el.classList.toggle('falando', on); };
+  const falaEm = (el, on) => { const antes = el.classList.contains('falando'); if (A.extras && A.extras.fala) A.extras.fala(el, on); else el.classList.toggle('falando', on); if (A.chamada && A.chamada.gifDaFala) A.chamada.gifDaFala(el, on, antes); }; // (1.0.22) foto animada só ao falar
   const MAX_GRUPO = 10; // grupos do Aero Talk: você e mais 9 (para mais gente, existem as salas)
   TK.MAX_GRUPO = MAX_GRUPO;
   // (0.7.14) com o Aero Bubble, grupos maiores: o limite de um grupo vem do servidor (c.limite); para criar, vale o da sua conta

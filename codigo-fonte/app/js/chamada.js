@@ -1519,7 +1519,9 @@
       A.animPerfil.quadro(real).then((q) => { if (!q || !gifFala() || el.classList.contains('falando') || img.dataset.gifReal || !img.isConnected) return; img.dataset.gifReal = real; img.src = q; });
     });
   }
-  CH.gifFala = (v) => { A.cfg.v.chamGifFala = !!v; A.cfg.salvar(); if (ch && ch.ui) ch.ui.el.querySelectorAll('.cham-tile').forEach((t) => gifDaFala(t, t.classList.contains('falando'))); };
+  CH.gifFala = (v) => { A.cfg.v.chamGifFala = !!v; A.cfg.salvar(); if (ch && ch.ui) ch.ui.el.querySelectorAll('.cham-tile').forEach((t) => gifDaFala(t, t.classList.contains('falando'))); document.querySelectorAll('.tk-cham-bolha').forEach((b) => gifDaFala(b, b.classList.contains('falando'))); };
+  // (1.0.22) a faixa da chamada dentro da conversa (talk.js) também segue a opção: antes as fotos animadas dela mexiam o tempo todo
+  CH.gifDaFala = (el, on, antes) => { if (on !== antes || (gifFala() && !on && el.querySelector('.avatar img[src*="/api/avatar/"]:not([data-gif-real])'))) gifDaFala(el, on); };
   const marcarFala = (el, on) => {
     if (!el) return;
     const antes = el.classList.contains('falando');

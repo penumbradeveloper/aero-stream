@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const A = (window.Aero = window.Aero || {});
-  A.versao = '1.0.21';
+  A.versao = '1.0.22';
   A.autor = 'Ryan Victtor';
 
   // ---------- plataforma ----------
@@ -128,7 +128,7 @@
     discord: { ativo: true, appId: '' },
     ouvir: { ativo: true }, // (1.0.0) "Ouvindo agora": os amigos veem a música que toca neste PC (ouvindo.js)
     gpuModo: 'auto', gpuCache: null,
-    host: { sala: '', chave: '', fps: 0, mbps: 0, preset: 'auto', modo: 'tela', audio: true, codec: 'auto', codificador: '', semEco: true, preview: 'auto', incluirApp: false, appsCaptura: [], capturaDireta: true, monitores: [] },
+    host: { sala: '', chave: '', fps: 0, mbps: 0, preset: 'auto', modo: 'tela', audio: true, codec: 'auto', codificador: '', semEco: true, preview: 'auto', incluirApp: false, appsCaptura: [], capturaDireta: true, kmsTentou: '', monitores: [] },
     entrada: { cor: '', lockAuto: true, mostrarCursores: true, vigemDispensado: 0, avisosVistos: {} },
     toque: 'classico', // (0.5.9-7) toque de chamada: 'classico' (Vidro, o padrão), 'novo' (Bolhas), 'marimba' ou 'brisa'. Antes não estava aqui e a escolha se perdia
     volMusica: 0.45,

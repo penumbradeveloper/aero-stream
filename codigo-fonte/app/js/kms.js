@@ -40,6 +40,21 @@
   };
   K.instalar = async () => { const n = nativo(); if (!n) return { ok: false }; const r = await n.instalar(); cacheEstado = null; return r; };
   K.desinstalar = async () => { const n = nativo(); if (!n) return { ok: false }; const r = await n.desinstalar(); cacheEstado = null; return r; };
+  // (1.0.22) já vem ligada e se prepara sozinha quando o app abre: ninguém precisa achar o botão de instalar.
+  // Windows: baixa e testa o FFmpeg em silêncio. Linux: ler a tela direto da placa só é permitido pelo sistema com a senha de administrador
+  // (é o kernel que exige, igual ao Sunshine), então o pedido de senha do sistema aparece UMA vez, com um aviso do porquê. Uma tentativa por versão do app.
+  K.preparar = async () => {
+    const n = nativo(); if (!n || !K.ligada() || !/Linux|Windows/i.test(navigator.userAgent)) return;
+    const hc = A.cfg.v.host; if (hc.kmsTentou === A.versao) return;
+    const e = await K.estado(true); if (e.pronto || !e.suportado) return;
+    if (!e.windows && (e.faltando || []).some((f) => f === 'gcc' || f === 'pkexec')) { A.log.info('captura direta: faltando ' + e.faltando.join(', ')); return; }
+    if (!e.windows) A.ui.toast(A.T('Ligando a captura direta da placa (deixa a transmissão bem mais leve). O sistema vai pedir a sua senha só desta vez.', 'Turning on direct GPU capture (makes streaming much lighter). The system will ask for your password just this once.'), { ms: 9000 });
+    const r = await K.instalar().catch((x) => ({ ok: false, erro: x.message }));
+    A.log.info('captura direta automática: ' + (r.ok ? 'pronta' + (r.codificador ? ' (' + r.codificador + ')' : '') : (r.motivo || '') + ' ' + (r.erro || '')));
+    if (!(r.motivo === 'baixar' && !r.ok)) { hc.kmsTentou = A.versao; A.cfg.salvar(); } // sem internet: tenta de novo na próxima vez
+    if (r.ok && !e.windows) A.ui.toast(A.T('Captura direta pronta.', 'Direct capture ready.'), { tipo: 'ok' });
+  };
+  if (window.aero && window.aero.kms) setTimeout(() => K.preparar().catch((x) => A.log.aviso('captura direta automática', x)), 8000);
   // dá para usar AGORA? (Linux, app do PC, ligada nas configurações, programa instalado e o navegador com as peças necessárias)
   K.disponivel = async () => {
     if (!nativo() || !K.ligada() || !/Linux|Windows/i.test(navigator.userAgent)) return false;
@@ -372,11 +387,11 @@
       acoes.textContent = '';
       const e = await K.estado(forcar);
       if (!K.ligada()) { txt.textContent = T('Desligada: a transmissão usa a captura normal.', 'Off: streaming uses normal capture.'); return; }
-      if (e.windows && !e.pronto) txt.textContent = T('Experimental. O Aero baixa uma vez o FFmpeg oficial (110 MB, sem pedir senha) e testa a sua placa. Se algo falhar, a captura normal assume sozinha.', 'Experimental. Aero downloads the official FFmpeg once (110 MB, no password) and tests your GPU. If anything fails, normal capture takes over on its own.');
+      if (e.windows && !e.pronto) txt.textContent = T('Ainda se preparando: o Aero baixa sozinho o FFmpeg oficial uma vez e testa a sua placa. Enquanto isso, a captura normal é usada.', 'Still getting ready: Aero downloads the official FFmpeg once on its own and tests your GPU. Meanwhile, normal capture is used.');
       else if (e.pronto) txt.textContent = T('Pronta: no modo jogo e ao mostrar a tela inteira, a imagem vem direto da placa (sem cópia) e é codificada uma vez só para todos: pesa bem menos no jogo. Se algo falhar, a captura normal assume sozinha.', 'Ready: in game mode and when showing the whole screen, the picture comes straight from the GPU (no copies) and is encoded once for everyone: much lighter on games. If anything fails, normal capture takes over on its own.');
       else if (!e.suportado) txt.textContent = T('Este computador não tem: ', 'This computer is missing: ') + (e.faltando || []).map((f) => FALTA[f] || f).join(', ') + '.';
-      else txt.textContent = e.instalado ? T('Precisa ser atualizada (versão nova do Aero). Leva alguns segundos e pede a senha do sistema.', 'Needs an update (new Aero version). Takes a few seconds and asks for the system password.') : T('Precisa ser instalada uma vez: o Aero compila um programa pequeno e o sistema pede a sua senha para dar a ele a permissão de ler a tela (a mesma do Sunshine).', 'Needs a one-time install: Aero builds a small program and the system asks for your password to let it read the screen (the same permission Sunshine uses).');
-      if (e.suportado && !e.pronto) acoes.append(U.btn(e.instalado ? T('Atualizar', 'Update') : T('Instalar', 'Install'), { icone: 'download', peq: true, onclick: async (ev) => {
+      else txt.textContent = e.instalado ? T('Precisa ser atualizada (versão nova do Aero). Leva alguns segundos e pede a senha do sistema.', 'Needs an update (new Aero version). Takes a few seconds and asks for the system password.') : T('Falta ativar: o sistema pede a sua senha uma vez para o Aero poder ler a tela direto da placa (a mesma permissão do Sunshine).', 'Not active yet: the system asks for your password once so Aero can read the screen straight from the GPU (the same permission Sunshine uses).');
+      if (e.suportado && !e.pronto) acoes.append(U.btn(e.instalado ? T('Atualizar', 'Update') : T('Ativar', 'Turn on'), { icone: 'download', peq: true, onclick: async (ev) => {
         const b = ev.currentTarget; b.disabled = true; txt.textContent = e.windows ? T('Baixando e testando a placa... (pode levar alguns minutos)', 'Downloading and testing the GPU... (may take a few minutes)') : T('Compilando e instalando... (o sistema vai pedir a senha)', 'Building and installing... (the system will ask for the password)');
         const r = await K.instalar().catch((x) => ({ ok: false, erro: x.message }));
         if (!r.ok) U.toast(r.motivo === 'cancelado' ? T('Instalação cancelada.', 'Install cancelled.') : T('Não deu para instalar: ', 'Could not install: ') + (r.erro || r.motivo || '?'), { tipo: 'erro', ms: 9000 });

@@ -617,8 +617,11 @@
     // (1.0.17) suppressLocalAudioPlayback SEMPRE desligado: ele não tira o som do Aero da transmissão (isso é o restrictOwnAudio, logo abaixo);
     // ele CALA aqui o som que está sendo capturado. No navegador, quem compartilhava uma aba não ouvia o próprio vídeo, e com a tela inteira
     // o Chrome do Windows capturava o sistema "com mudo" e a pessoa não ouvia mais nada, nem a chamada
-    const som = audio && !pcSemSomNaCaptura ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, channelCount: 2 } : false;
-    const extras = { selfBrowserSurface: cfg.incluirApp ? 'include' : 'exclude', surfaceSwitching: 'include', systemAudio: som ? 'include' : 'exclude', windowAudio: som ? 'window' : 'exclude', restrictOwnAudio: cfg.semEco !== false, monitorTypeSurfaces: 'include' };
+    // (1.0.21) restrictOwnAudio é opção DO SOM (vai dentro de "audio"): solto no pedido, como estava, o Chrome ignorava, e a voz de quem está
+    // na chamada (tocada pelo Aero) ia junto com o som do computador: eco para todo mundo. E ele segue a escolha "Não captar o som do Aero"
+    // (antes lia a configuração antiga "semEco")
+    const som = audio && !pcSemSomNaCaptura ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false, restrictOwnAudio: semAero(), channelCount: 2 } : false;
+    const extras = { selfBrowserSurface: cfg.incluirApp ? 'include' : 'exclude', surfaceSwitching: 'include', systemAudio: som ? 'include' : 'exclude', windowAudio: som ? 'window' : 'exclude', monitorTypeSurfaces: 'include' };
     const gdm = (o) => navigator.mediaDevices.getDisplayMedia(o);
     let stream;
     try { stream = await gdm({ video, audio: som, ...extras }); }
@@ -653,8 +656,22 @@
   // Som do computador: o do navegador (já vem na captura) ou o nativo do app do PC (por aplicativo, sem o som do próprio Aero)
   async function prepararAudio(stream, { audio, apps }) {
     S.local.audioNativo = false; S.local.somTela = !!audio;
-    if (!audio || !A.captura) return;
     const aviso = (pt, en) => emit('aviso', { msg: A.T(pt, en) });
+    // (1.0.21) NO NAVEGADOR, com "Não captar o som do Aero" marcado: tela inteira ou janela levam o som do computador, que tem a voz de quem
+    // está na chamada. Se o navegador não conseguiu tirar o som do Aero (restrictOwnAudio), a tela vai sem som em vez de mandar eco para todos.
+    // Compartilhar uma guia leva só o som dela (sem o Aero)
+    if (audio && !desktop() && semAero()) {
+      const t = stream.getAudioTracks()[0], sup = S.local.superficie;
+      const tirou = t && t.getSettings && t.getSettings().restrictOwnAudio === true;
+      if (t && sup !== 'browser' && !tirou) {
+        stream.getAudioTracks().forEach((x) => { stream.removeTrack(x); x.stop(); }); S.local.somTela = false;
+        A.log.aviso('som da tela: o navegador não tirou o som do Aero do som do computador (' + (sup || '?') + '); indo sem som para não dar eco');
+        aviso('Não consegui separar o som do Aero do resto neste computador. Para ninguém ouvir a própria voz de volta, a tela está indo sem som. Para enviar o som do computador inteiro mesmo assim, desligue "Não captar o som do Aero". (O motivo fica no relatório de diagnóstico.)', 'Could not separate Aero sound from the rest on this computer. So nobody hears their own voice back, the screen is going without sound. To send the whole computer sound anyway, turn off "Do not capture Aero sound". (The reason is in the diagnostic report.)');
+        return;
+      }
+      if (t && tirou) A.log.info('som da tela: o navegador tirou o som do Aero (' + (sup || '?') + ')');
+    }
+    if (!audio || !A.captura) return;
     try {
       const janela = S.local.fonte && S.local.fonte.tipo === 'janela';
       const especifico = !!(apps && apps.length) || janela; // aplicativos escolhidos ou uma janela: o som não pode "vazar" o resto do computador
@@ -719,7 +736,21 @@
     // (0.7.4) MODO JOGO no Linux: a imagem vem direto da placa (veja kms.js). Sem ela (não instalada, falhou), a captura normal de sempre
     // (0.7.13) só no modo jogo: a captura direta pega a tela inteira sem perguntar, e no Compartilhar a pessoa escolhe a tela ou a janela (seletor do sistema)
     let stream = null; S.local.kms = false;
-    if (!opts.camera && opts.modo === 'jogo' && !opts.semKms && !(opts.fonte && opts.fonte.tipo === 'monitores') && !S._semKms && A.kms && (await A.kms.disponivel())) {
+    // (1.0.21) também no modo NORMAL quando a escolha é a tela inteira (com um monitor só: a captura direta lê o monitor principal). Ela lê a
+    // imagem que já está na tela, codifica UMA vez na placa e divide entre todos que têm a mesma qualidade (a captura normal faz uma cópia da
+    // tela e um codificador por pessoa: com 3 na chamada, 3 codificadores disputando a placa com o jogo). Janela continua pela captura normal
+    // (a direta mostraria o resto da tela)
+    const umMonitor = async () => { try { return (await A.ui.monitores()).length === 1; } catch (e) { return false; } };
+    const telaInteira = opts.fonte && opts.fonte.tipo === 'tela';
+    // no Windows o som da tela, sem a captura do Chromium, vem do som por aplicativo: sem ele (Windows 10, ajudante falhou) a tela iria muda, então fica na normal
+    const somOk = async () => opts.modo === 'jogo' || !opts.audio || !/Windows/i.test(navigator.userAgent) || !!(A.captura && (await A.captura.disponivel()).captura);
+    const kmsPode = async () => !opts.camera && !opts.semKms && !S._semKms && A.kms && (await A.kms.disponivel()) && (await somOk());
+    if (opts.modo !== 'jogo' && telaInteira && (await umMonitor()) && (await kmsPode())) {
+      S._kmsPedido = kmsPedido(opts.preset);
+      stream = await A.kms.iniciar({ preset: S._kmsPedido }).catch((e) => { A.log.aviso('captura direta', e); return null; });
+      if (stream) { const inf = A.kms.info() || {}; S.local.kms = true; S.local.superficie = 'monitor'; S.local.fonte = opts.fonte; S.local.protegida = false; S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0; A.log.info('captura direta no modo normal (tela inteira)'); }
+    }
+    if (!stream && !opts.camera && opts.modo === 'jogo' && !opts.semKms && !(opts.fonte && opts.fonte.tipo === 'monitores') && !S._semKms && A.kms && (await A.kms.disponivel())) {
       S._kmsPedido = kmsPedido(opts.preset);
       stream = await A.kms.iniciar({ preset: S._kmsPedido }).catch((e) => { A.log.aviso('captura direta', e); return null; });
       if (stream) {
@@ -728,7 +759,22 @@
         S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0;
       }
     }
-    if (!stream) stream = await capturarTela(opts);
+    if (!stream) {
+      stream = await capturarTela(opts);
+      // (1.0.21) Linux com o seletor do sistema: só depois dele dá para saber que é a tela inteira. Aí passa para a captura direta (a do
+      // sistema só fecha depois que a direta já começou; se ela não começar, continua a do sistema)
+      if (opts.modo !== 'jogo' && !opts.camera && desktop() && S.local.superficie === 'monitor' && opts.fonte && opts.fonte.portal && (await umMonitor()) && (await kmsPode())) {
+        S._kmsPedido = kmsPedido(opts.preset);
+        const d = await A.kms.iniciar({ preset: S._kmsPedido }).catch((e) => { A.log.aviso('captura direta', e); return null; });
+        if (d) {
+          stream.getVideoTracks().forEach((t) => { stream.removeTrack(t); t.stop(); });
+          stream.getAudioTracks().forEach((t) => d.addTrack(t));
+          stream = d; const inf = A.kms.info() || {};
+          S.local.kms = true; S.local.protegida = false; S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0;
+          A.log.info('captura direta no modo normal (tela inteira escolhida no seletor do sistema)');
+        }
+      }
+    }
     if (desktop() && !opts.camera && !S.local.kms && !(await chegaImagem(stream))) {
       // sem nenhum quadro: fecha esta captura POR COMPLETO (libera a sessão do portal) e pede uma nova uma vez
       A.log.aviso('captura: nenhum quadro em 3 s, pedindo uma captura nova');

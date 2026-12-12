@@ -46,6 +46,21 @@
     for (const { m, em } of ch.filaSinal.splice(0)) if (agora - em < 60000 && m.id === ch.id) H.enviar(m);
   };
   A.evt.on('hub:conectou', () => setTimeout(soltarFilaSinal, 300)); // (depois do "estado" que a conexão nova manda)
+  // (1.0.21) A INTERNET VOLTOU NO MEIO DA CHAMADA: as conexões que morreram enquanto estava fora (fechadas, falhas ou caídas há mais de 10 s)
+  // saem e este aparelho se anuncia de novo para todo mundo ("entrar"). Quem ainda estava ligado ignora; quem já tinha tirado esta pessoa da
+  // chamada (mais de 2 min fora) cria uma conexão nova na hora. Antes, depois de 2 min sem internet, a pessoa voltava e ninguém se via mais
+  A.evt.on('hub:conectou', () => setTimeout(() => {
+    if (!ch || !ch.pronto || ch.saindo) return;
+    let mortas = 0;
+    for (const par of [...ch.pares.values()]) {
+      const st = par.pc.connectionState;
+      if (st === 'closed' || st === 'failed' || par.pc.signalingState === 'closed' || (par.caiuDesde && Date.now() - par.caiuDesde > 10000)) { removerPar(par, { semSom: true }); mortas++; }
+    }
+    if (!mortas && ch.pares.size && [...ch.pares.values()].every((p) => p.pc.connectionState === 'connected')) return; // nada caiu: a internet só piscou
+    A.log.info('chamada: a internet voltou; anunciando de novo para todos (' + mortas + ' conexões mortas refeitas)');
+    sinal('*', '', { t: 'entrar', ...meuEstado() });
+    vigiarSozinho();
+  }, 1200));
   const viva = (t) => (t && t.readyState === 'live' ? t : null);
   const minhas = () => ({ voz: viva(ch.mic), cam: viva(ch.cam), tela: ch.tela && !S().local.kms ? viva(ch.tela.getVideoTracks()[0]) : null, somTela: ch.tela ? viva(ch.tela.getAudioTracks()[0]) : null });
   // (1.0.0) o ajuste da câmera (espelhar, de cabeça para baixo, girar): quem mostra escolhe e todo mundo vê a imagem já corrigida
@@ -499,7 +514,8 @@
   function vigiarSozinho() {
     if (!ch) return; clearTimeout(ch.sozinhoT);
     if (ch.pares.size || ch.saindo) return;
-    const meu = ch; ch.sozinhoT = setTimeout(() => { if (ch === meu && !ch.pares.size) { A.ui.toast(T('Você ficou sozinho na chamada por 3 minutos: saí dela.', 'You were alone in the call for 3 minutes: left it.')); CH.desligar(); } }, 3 * 60000);
+    // (1.0.21) sem internet, "sozinho" é só porque a internet caiu: não sai da chamada; confere de novo depois (quando voltar, volta para todos)
+    const meu = ch; ch.sozinhoT = setTimeout(() => { if (ch === meu && !ch.pares.size && !H.pronto) { vigiarSozinho(); return; } if (ch === meu && !ch.pares.size) { A.ui.toast(T('Você ficou sozinho na chamada por 3 minutos: saí dela.', 'You were alone in the call for 3 minutes: left it.')); CH.desligar(); } }, 3 * 60000);
   }
   CH._vigiarSozinho = vigiarSozinho;
   // (1.0.3) para o relatório de diagnóstico: a tela que eu mando e a que eu recebo de cada pessoa (codificador, quadros, se está preta/parada)
@@ -1066,7 +1082,7 @@
   const garantirCtx = () => { const E = A.entrada; if (!E || !ch || (A.sala && A.sala.ativa)) return false; if (E.contexto() !== ctx) E.usar(ctx); return true; };
   A.evt.on('sala:estado', () => { if (A.sala.ativa && A.entrada && A.entrada.contexto() === ctx) A.entrada.usar(null); }); // entrou numa sala: o controle volta para ela
   A.evt.on('sala:estado', () => { if (A.sala.ativa && minhaTela()) { pararTela(); A.ui.toast(T('Você entrou numa sala: a tela da chamada parou.', 'You joined a room: the call screen share stopped.')); } }); // (a transmissão do modo jogo é uma só)
-  A.evt.on('chamada:kms-fim', () => { if (!minhaTelaJogo()) return; A.ui.toast(T('A captura direta da placa parou. A transmissão continua pela captura normal.', 'Direct GPU capture stopped. The stream continues with normal capture.'), { ms: 6000 }); reiniciarTela(); });
+  A.evt.on('chamada:kms-fim', () => { if (!minhaTela()) return; /* (1.0.21) a captura direta vale também no modo normal */ A.ui.toast(T('A captura direta da placa parou. A transmissão continua pela captura normal.', 'Direct GPU capture stopped. The stream continues with normal capture.'), { ms: 6000 }); reiniciarTela(); });
   A.evt.on('sala:fechada', () => { if (ch) garantirCtx(); });
 
   // ----- quem assiste: pede, sai, pausa (a resposta vem na lista de quem compartilha) -----
@@ -1195,10 +1211,14 @@
       U.btn(ch && ch.tela ? T('Trocar tela ou janela', 'Switch screen or window') : T('Compartilhar agora', 'Share now'), { icone: ch && ch.tela ? 'atualizar' : 'enviarTela', onclick: async () => { pop.fechar(); if (ch && ch.tela) { const f = A.plat.desktop ? await A.ui.escolherFonte({ perguntar: true }) : { id: null }; if (!f || !ch) return; pararTela(); await CH.tela(f); return; } await CH.tela(); } }),
       ch && ch.tela ? U.btn(T('Parar de compartilhar', 'Stop sharing'), { icone: 'parar', tipo: 'perigo', onclick: () => { pop.fechar(); pararTela(); } }) : null,
       U.secaoMonitores({ titulo: h('div', { class: 'pop-sec' }, h('b', {}, T('Telas', 'Screens')), h('span', { class: 'peq suave' }, T('quais mostrar', 'which to show'))) }),
-      h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', {}, T('Enviar o som do computador', 'Send computer sound')), h('div', { class: 'peq suave' }, T('Vídeos e jogos com som (sem o som do próprio Aero).', 'Videos and games with sound (without Aero\'s own sound).'))), U.chave(cfg.audio !== false, (v) => { cfg.audio = v; A.cfg.salvar(); refazerSom(); })),
+      h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', {}, T('Enviar o som do computador', 'Send computer sound')), h('div', { class: 'peq suave' }, T('Vídeos e jogos com som.', 'Videos and games with sound.'))), U.chave(cfg.audio !== false, (v) => { cfg.audio = v; A.cfg.salvar(); refazerSom(); })),
       // (0.6.2) as mesmas escolhas de som da sala, aqui na setinha da tela: sem o som do Aero (padrão, evita eco) e sem o do Discord
       h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', {}, T('Não captar o som do Aero', 'Do not capture Aero sound')), h('div', { class: 'peq suave' }, T('Ninguém ouve a própria voz de volta.', 'Nobody hears their own voice back.'))), U.chave(S().semAero(), (v) => { cfg.semEcoAero = v; A.cfg.salvar(); refazerSom(); })),
       h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', {}, T('Não captar o som do Discord', 'Do not capture Discord sound')), h('div', { class: 'peq suave' }, T('Quem está na chamada não ouve a sua call do Discord.', 'People in the call do not hear your Discord call.'))), U.chave(S().semDiscord(), (v) => { cfg.semEcoDiscord = v; A.cfg.salvar(); refazerSom(); })),
+      // (1.0.21) de volta: mostrar a janela do próprio Aero na transmissão (fica guardado; no app do PC vale na hora)
+      h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', {}, T('Mostrar a janela do Aero', 'Show the Aero window')), h('div', { class: 'peq suave' }, T('O Aero aparece na sua tela compartilhada.', 'Aero shows up in your shared screen.'))), U.chave(!!cfg.incluirApp, (v) => { cfg.incluirApp = v; A.cfg.salvar(); if (S().aplicarJanelaNaCaptura) S().aplicarJanelaNaCaptura(); })),
+      // (1.0.21) a captura direta da placa (a forma mais leve de transmitir) também aqui, onde a pessoa compartilha: antes só no painel da sala
+      A.plat.desktop && A.kms && A.kms.painel && window.aero && window.aero.kms && /Linux|Windows/i.test(navigator.userAgent) ? A.kms.painel() : null,
       A.plat.desktop && A.mixer.appsCaptura ? U.btn(T('Aplicativos com som...', 'Apps with sound...'), { icone: 'volume', tipo: 'sec', peq: true, onclick: () => { pop.fechar(); abrirAppsSom(); } }) : null,
       h('div', { class: 'pop-sec' }, h('b', {}, T('Qualidade', 'Quality'))),
       ...A.gpu.seletoresQualidade(aplicarQualidade),
@@ -1223,7 +1243,10 @@
     const r = A.captura ? await A.captura.iniciarAudio({ ids: cfg.appsCaptura || [], excluirAero: S().semAero(), excluirDiscord: S().semDiscord(), janela: null }).catch(() => null) : null;
     if (!ch || ch.tela !== st) { if (r && r.track) A.captura.pararAudio(); return; }
     if (r && r.track) { st.getAudioTracks().forEach((t) => { st.removeTrack(t); t.stop(); }); st.addTrack(r.track); S().local.audioNativo = true; trocar('somTela', r.track); return; }
-    if (!st.getAudioTracks().length) A.ui.toast(T('Compartilhe a tela de novo para o som mudar.', 'Share the screen again for the sound to change.'), { ms: 4000 });
+    // (1.0.21) no navegador: liga/desliga na hora o "tirar o som do Aero" do som que já está indo (sem compartilhar de novo)
+    const at = st.getAudioTracks()[0];
+    if (at && !A.plat.desktop && at.applyConstraints) { try { await at.applyConstraints({ restrictOwnAudio: S().semAero() }); A.log.info('som da tela: tirar o som do Aero ' + (at.getSettings().restrictOwnAudio ? 'ligado' : 'desligado')); return; } catch (e) { /* abaixo */ } }
+    A.ui.toast(T('Compartilhe a tela de novo para o som mudar.', 'Share the screen again for the sound to change.'), { ms: 4000 });
   }
   // compartilhar a tela: o mesmo seletor e o mesmo som por aplicativo da sala
   async function reiniciarTela() { const f = ch && ch.fonteTela; pararTela(); if (ch) await CH.tela(f); }

@@ -371,22 +371,22 @@
     async function pintar(forcar) {
       acoes.textContent = '';
       const e = await K.estado(forcar);
-      if (!K.ligada()) { txt.textContent = T('Desligada: o modo jogo usa a captura normal (portal do sistema).', 'Off: game mode uses normal capture (system portal).'); return; }
+      if (!K.ligada()) { txt.textContent = T('Desligada: a transmissão usa a captura normal.', 'Off: streaming uses normal capture.'); return; }
       if (e.windows && !e.pronto) txt.textContent = T('Experimental. O Aero baixa uma vez o FFmpeg oficial (110 MB, sem pedir senha) e testa a sua placa. Se algo falhar, a captura normal assume sozinha.', 'Experimental. Aero downloads the official FFmpeg once (110 MB, no password) and tests your GPU. If anything fails, normal capture takes over on its own.');
-      else if (e.pronto) txt.textContent = T('Pronta: no modo jogo a imagem vem direto da placa (sem cópia), com menos atraso e mais fps. Se algo falhar, a captura normal assume sozinha.', 'Ready: in game mode the picture comes straight from the GPU (no copies), with less delay and more fps. If anything fails, normal capture takes over on its own.');
+      else if (e.pronto) txt.textContent = T('Pronta: no modo jogo e ao mostrar a tela inteira, a imagem vem direto da placa (sem cópia) e é codificada uma vez só para todos: pesa bem menos no jogo. Se algo falhar, a captura normal assume sozinha.', 'Ready: in game mode and when showing the whole screen, the picture comes straight from the GPU (no copies) and is encoded once for everyone: much lighter on games. If anything fails, normal capture takes over on its own.');
       else if (!e.suportado) txt.textContent = T('Este computador não tem: ', 'This computer is missing: ') + (e.faltando || []).map((f) => FALTA[f] || f).join(', ') + '.';
       else txt.textContent = e.instalado ? T('Precisa ser atualizada (versão nova do Aero). Leva alguns segundos e pede a senha do sistema.', 'Needs an update (new Aero version). Takes a few seconds and asks for the system password.') : T('Precisa ser instalada uma vez: o Aero compila um programa pequeno e o sistema pede a sua senha para dar a ele a permissão de ler a tela (a mesma do Sunshine).', 'Needs a one-time install: Aero builds a small program and the system asks for your password to let it read the screen (the same permission Sunshine uses).');
       if (e.suportado && !e.pronto) acoes.append(U.btn(e.instalado ? T('Atualizar', 'Update') : T('Instalar', 'Install'), { icone: 'download', peq: true, onclick: async (ev) => {
         const b = ev.currentTarget; b.disabled = true; txt.textContent = e.windows ? T('Baixando e testando a placa... (pode levar alguns minutos)', 'Downloading and testing the GPU... (may take a few minutes)') : T('Compilando e instalando... (o sistema vai pedir a senha)', 'Building and installing... (the system will ask for the password)');
         const r = await K.instalar().catch((x) => ({ ok: false, erro: x.message }));
         if (!r.ok) U.toast(r.motivo === 'cancelado' ? T('Instalação cancelada.', 'Install cancelled.') : T('Não deu para instalar: ', 'Could not install: ') + (r.erro || r.motivo || '?'), { tipo: 'erro', ms: 9000 });
-        else U.toast(T('Captura direta pronta. Vale na próxima transmissão em modo jogo.', 'Direct capture ready. Applies to the next game-mode stream.'), { tipo: 'ok' });
+        else U.toast(T('Captura direta pronta. Vale na próxima vez que você mostrar a tela.', 'Direct capture ready. Applies the next time you share your screen.'), { tipo: 'ok' });
         pintar(true);
       } }));
       if (e.instalado) acoes.append(U.btn(T('Remover', 'Remove'), { tipo: 'sec', peq: true, onclick: async () => { await K.desinstalar(); pintar(true); } }));
     }
     pintar();
-    return h('div', { class: 'col', estilo: { gap: '6px' } }, h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', { estilo: { 'font-weight': '600' } }, T('Captura direta da placa (modo jogo)', 'Direct GPU capture (game mode)'))), chave), txt, acoes);
+    return h('div', { class: 'col', estilo: { gap: '6px' } }, h('div', { class: 'opcao curta' }, h('div', { class: 'cresce' }, h('div', { estilo: { 'font-weight': '600' } }, T('Captura direta da placa (mais leve)', 'Direct GPU capture (lighter)'))), chave), txt, acoes);
   };
   K._workers = workers; // para os testes
   K._previa = () => previa && { esperando: previa.esperando, dec: previa.dec && previa.dec.state, fila: previa.dec && previa.dec.decodeQueueSize, foco: document.hasFocus(), oculto: document.hidden };

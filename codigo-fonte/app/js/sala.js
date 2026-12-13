@@ -1006,7 +1006,7 @@
     // (0.8.4) quem assiste decodifica cada quadro em bem menos que o tempo dele (2 ms com 8 ms de folga a 120 fps): o PC dá conta, o que encheu a
     // fila foi uma rajada (da internet ou do jogo aqui). Derrubar para 30 fps por isso era a tela "a uns 20 fps". Versões antigas ainda avisam assim
     const msQ = Number(ms), folga = 1000 / Math.max(30, a.fps || 60);
-    if (msQ > 0 && msQ < folga * 0.5 && !/^proprio/.test(impl || '')) { if (Date.now() - (peer.ignorouDecod || 0) < 60000) return false; peer.ignorouDecod = Date.now(); A.log.info('aviso de decodificação ignorado (o PC de quem assiste dá conta)', peer.id, h + 'p', msQ + ' ms por quadro'); return false; }
+    if (msQ > 0 && msQ < folga * 0.6 && !/^proprio/.test(impl || '')) { if (Date.now() - (peer.ignorouDecod || 0) < 60000) return false; peer.ignorouDecod = Date.now(); A.log.info('aviso de decodificação ignorado (o PC de quem assiste dá conta)', peer.id, h + 'p', msQ + ' ms por quadro'); return false; }
     // (1.0.8) quem assiste decodifica pelo PROCESSADOR (FFmpeg, OpenH264 ou o decodificador próprio sem a placa): ali o que pesa é o tempo de cada
     // quadro x o fps (8,6 ms a 120 fps = o processador inteiro ocupado, a tela "travada"). O fps continua o de quem transmite: desce só o TAMANHO,
     // direto para o degrau em que o quadro cabe com folga (o tempo cai com a área da imagem), e esse teto fica até o fim da conexão (subir de novo
@@ -1194,6 +1194,19 @@
     if (envios.length) { peer.aplicando = true; Promise.all(envios).then(() => { peer.aplicando = false; if (peer.reaplicar) { peer.reaplicar = false; aplicarQualidade(peer); } }); }
   }
   S.aplicarQualidadeTodos = () => todosPeers().forEach(aplicarQualidade);
+  // (1.0.24) a janela compartilhada mudou de tamanho (tela cheia de um vídeo no navegador, janela redimensionada): a escala de cada pessoa é
+  // refeita NA HORA. Antes isso esperava as estatísticas (até alguns segundos) e, nesse meio tempo, a escala antiga dava largura ímpar (1345x720)
+  // e a placa codificava errado: a tela de quem assiste ficava verde. getSettings segue o tamanho real dos quadros e não custa nada
+  setInterval(() => {
+    if (!S.local.tela || S.local.kms) return;
+    const t = S.local.tela.getVideoTracks && S.local.tela.getVideoTracks()[0]; if (!t || t.readyState !== 'live') return;
+    let st; try { st = t.getSettings(); } catch (e) { return; }
+    if (!(st.width > 0 && st.height > 0) || (st.width === S.local.capLarg && st.height === S.local.capAlt)) return;
+    const tinha = S.local.capAlt > 0;
+    S.local.capLarg = st.width; S.local.capAlt = st.height;
+    if (tinha) A.log.info('captura mudou de tamanho', st.width + 'x' + st.height);
+    S.aplicarQualidadeTodos();
+  }, 200);
   // o que pedir à placa: só a resolução e o fps que VOCÊ escolheu (nada automático muda a sua transmissão: ela é a mesma para todo mundo)
   const kmsPedido = (p) => ({ alt: (p && p.alt) || 1080, fps: (p && p.fps) || 60 });
   function trocarKms() {
@@ -1574,7 +1587,7 @@
               const recebidos = fr - (dA.r || 0), atras = recebidos > 0 && (recebidos - (fd - dA.f) - (fdr - dA.d)) / recebidos > 0.1;
               // (1.0.4) no processador, fila e quadros para trás só contam com o decodificador realmente ocupado (40% do tempo de um quadro): com 1,5 ms
               // por quadro o que segura a fila é a internet ou o quadro inteiro que não veio, não este PC (era o aviso falso que baixava a tela para 360p)
-              const ocupado = naPlaca || ms > quadroMs * 0.4;
+              const ocupado = naPlaca || ms > quadroMs * 0.6; // (1.0.24) era 0,4: 8 ms a 60 fps com fila da internet virava "PC lento"
               peer.decLento = e.h > 360 && ((!naPlaca && ms > quadroMs * 0.85) || (ocupado && (atras || fila > 120 || (e.perda < 1 && desc > 0.08)))) ? (peer.decLento || 0) + 1 : 0;
               e.decMs = Math.round(ms * 10) / 10;
               // (1.0.0) o navegador decodifica pelo PROCESSADOR, mas a placa deste aparelho decodifica H.264: passa já para ela (como um vídeo do
@@ -1660,7 +1673,9 @@
               const fpsEsc = (S.local.preset && S.local.preset.fps) || base.fps || 60, hist = !ik && S.local.capFpsHist, fpsReal = hist && hist.length >= 5 ? Math.max(...hist) : 0;
               const fpsP = fpsReal > 0 ? Math.min(fpsEsc, Math.max(30, fpsReal)) : fpsEsc, atual = peer.altBanda || base.alt;
               // (1.0.0) o fps dessa pessoa: o maior (escolhido, 60, 30) em que a imagem cabe em pelo menos 720p na internet dela
-              const fpsDe = (kb) => { const nit = Math.min(720, base.alt); for (const f of [fpsP, 60, 30]) if (f <= fpsP && altParaBanda(base.larg, base.alt, f, kb) >= nit) return f; return Math.min(30, fpsP); };
+              // (1.0.24) mostrando uma tela ou janela (texto, navegador), com a internet bem apertada desce até 15 fps e o tamanho continua legível; no jogo, 30 no mínimo
+              const fpsMin = S.local.modo === 'jogo' ? 30 : 15;
+              const fpsDe = (kb) => { const nit = Math.min(720, base.alt); for (const f of [fpsP, 60, 30, 15]) if (f >= fpsMin && f <= fpsP && altParaBanda(base.larg, base.alt, f, kb) >= nit) return f; return Math.min(fpsMin, fpsP); };
               const fpsAtual = peer.bandaFps || fpsP, fpsCabe = fpsDe(s.banda), cabe = altParaBanda(base.larg, base.alt, fpsCabe, s.banda);
               const fpsCabeF = fpsDe(s.banda / 1.15), cabeF = altParaBanda(base.larg, base.alt, fpsCabeF, s.banda / 1.15);
               // (1.0.17) SÓ DESCE COM PROVA DE CONGESTIONAMENTO. A estimativa de banda do WebRTC acompanha o quanto se manda: com a imagem mexendo
@@ -1691,9 +1706,17 @@
               // depois o tamanho), sem esperar a estimativa (que fica baixa enquanto se manda pouco). Congestionou de novo: desce como antes, e a
               // espera para a próxima subida dobra (bandaEspera), então não fica indo e voltando
               if (congest) peer.livreDesde = 0; else if (!peer.livreDesde) peer.livreDesde = Date.now();
+              // (1.0.24) o teto de taxa sobe AOS POUCOS (x1,6 a cada 8 s sem congestionar). Antes ele saía de uma vez: de 1,5 para 12,4 Mbps num
+              // instante, a fila enchia na hora e a qualidade despencava de novo (a tela "pixelada" que ia e voltava)
+              if (peer.livreDesde && peer.bandaTeto > 0 && Date.now() - peer.livreDesde > 8000 && Date.now() - (peer.bandaTetoEm || 0) > 8000) {
+                const novoTeto = Math.max(peer.bandaTeto * 1.6, 1500);
+                peer.bandaTeto = (novoTeto * 1.5) / 1000 >= 80 ? 0 : Math.round(novoTeto); peer.bandaTetoEm = Date.now(); peer.livreDesde = Date.now();
+                A.log.info('internet livre até', peer.id, '-> teto ' + (peer.bandaTeto ? Math.round(peer.bandaTeto * 1.5) + ' kbps' : 'livre') + ' (subindo aos poucos)');
+                aplicarQualidade(peer);
+              }
               if (peer.livreDesde && Date.now() - peer.livreDesde > 20000 && Date.now() - (peer.trocouAlt || 0) > Math.max(20000, (peer.bandaEspera || 12) * 1000)
-                && (peer.bandaTeto > 0 || peer.altBanda || peer.bandaFps)) {
-                peer.bandaTeto = 0; peer.livreDesde = Date.now();
+                && (peer.altBanda || peer.bandaFps)) {
+                peer.livreDesde = Date.now();
                 if (peer.bandaFps) peer.bandaFps = 0;
                 else if (peer.altBanda) { const sobe = ESCADA_ALT.filter((x) => x > peer.altBanda).pop(); peer.altBanda = !sobe || sobe >= base.alt ? 0 : sobe; }
                 peer.trocouAlt = peer.subiuBandaEm = Date.now(); peer.bandaMenor = peer.bandaMaior = 0;

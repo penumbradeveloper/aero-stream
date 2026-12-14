@@ -205,6 +205,7 @@
       A.log.info('negociação necessária', id, pc.signalingState);
       try {
         peer.fazendoOferta = true;
+        if (A.codec && A.codec.enxugarPc) A.codec.enxugarPc(pc); // (1.0.26) negociação pequena
         await pc.setLocalDescription();
         sinal(id, { descricao: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } });
       } catch (e) { A.log.aviso('negociar', e); } finally { peer.fazendoOferta = false; }
@@ -265,6 +266,7 @@
       await pc.setRemoteDescription({ type: d.descricao.type, sdp: S._somMusica(S._taxaInicial(d.descricao.sdp, taxaInicialKbps()), midsSomTela(pc)) });
       for (const c of peer.pend.splice(0)) { try { await pc.addIceCandidate(c); } catch (e) { if (!peer.ignorarOferta) A.log.aviso('ice', e); } }
       if (d.descricao.type === 'offer') {
+        if (A.codec && A.codec.enxugarPc) A.codec.enxugarPc(pc);
         await pc.setLocalDescription();
         sinal(peer.id, { descricao: { type: pc.localDescription.type, sdp: pc.localDescription.sdp } });
       }
@@ -755,6 +757,14 @@
       stream = await A.kms.iniciar({ preset: S._kmsPedido }).catch((e) => { A.log.aviso('captura direta', e); return null; });
       if (stream) { const inf = A.kms.info() || {}; S.local.kms = true; S.local.superficie = 'monitor'; S.local.fonte = opts.fonte; S.local.protegida = false; S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0; A.log.info('captura direta no modo normal (tela inteira)'); }
     }
+    // (1.0.26, transmissão nova) Windows, modo normal, uma JANELA: pelo módulo do Aero Core (Windows.Graphics.Capture da janela + codificação
+    // na placa, uma vez só para todos). Antes ia pela captura do Chromium: um codificador por pessoa (cada pessoa a mais pesava mais).
+    // Sem o módulo (não abriu, janela fechada), segue pela captura normal
+    if (!stream && opts.modo !== 'jogo' && opts.fonte && opts.fonte.tipo === 'janela' && /Windows/i.test(navigator.userAgent) && (await kmsPode())) {
+      S._kmsPedido = kmsPedido(opts.preset);
+      stream = await A.kms.iniciar({ preset: S._kmsPedido, janela: true }).catch((e) => { A.log.aviso('captura direta (janela)', e); return null; });
+      if (stream) { const inf = A.kms.info() || {}; S.local.kms = true; S.local.superficie = 'window'; S.local.fonte = opts.fonte; S.local.protegida = false; S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0; A.log.info('captura direta no modo normal (janela, uma codificação só)'); }
+    }
     // (Aero Core, Fase 1) Linux: o aero-core abre o seletor do sistema (na 1ª vez; depois a escolha fica lembrada) e transmite a tela OU a
     // janela escolhida, lendo a imagem direto da placa e codificando uma vez só (sem senha; veja desktop/captura/AERO-CORE.md). O jogo perde ~3%
     // em vez de ~14% da captura direta KMS e cada pessoa não custa um codificador. Vale no modo JOGO (antes da captura direta KMS, que fica de
@@ -1015,7 +1025,7 @@
     // (1.0.0) e nunca muito acima do que a internet dessa pessoa aguenta (o teto de 25 Mbps com 3 Mbps de internet enchia a fila: o codificador da
     // placa passa do alvo nas cenas que mexem). 30% de folga para o WebRTC ainda conseguir medir que a internet melhorou
     const tetoBanda = peer.bandaTeto > 0 ? Math.max(1.5, (peer.bandaTeto * 1.5) / 1000) : 999; // (1.0.7) 50% de folga: a internet que melhorou é aproveitada mais rápido
-    const taxa = Math.min(mbps, lim.mbps, peer.telaV && peer.telaV.c ? 8 : 999, tetoBanda) * (peer.freio || 1); // (freio: a fila na internet dessa pessoa, veja frearAtraso; celular: até 8 Mb/s)
+    const taxa = Math.min(mbps, lim.mbps, peer.telaV && peer.telaV.c ? 8 : 999, tetoBanda, tetoSubida()) * (peer.freio || 1); // (freio: a fila na internet dessa pessoa, veja frearAtraso; celular: até 8 Mb/s)
     if (ik) return { fps, mbps: taxa, alt: altK };
     return { fps, mbps: taxa, alt: Math.min(peer.semPlaca ? Math.min(alt, 720) : alt, peer.altBanda || 99999, peer.decodAlt || 99999, peer.cpuAlt || 99999, altTela) }; // (1.0.8) cpuAlt: veja decodDescer
   }
@@ -1339,6 +1349,40 @@
   // (0.7.8) o freio de atraso. O "ms" subindo quando a imagem mexe é fila: mexeu, a imagem pede mais bits do que a saída de internet aguenta, os
   // pacotes esperam e o som (que vai junto) chega picotado. O tempo de ida e volta subiu bem acima do normal: baixa a taxa SÓ dessa pessoa (a
   // captura, o fps e o que os outros recebem não mudam) e devolve aos poucos quando a fila esvazia
+  // (1.0.26) FOLGA PARA O JOGO DE QUEM TRANSMITE (plano, C4). Mandando a tela para várias pessoas, o envio cheio enche a internet de quem
+  // transmite e o jogo online DELE fica com lag. Quando TODAS as pessoas apertam ao mesmo tempo (fila ou perda em todas), o aperto é na
+  // internet de quem envia, não na de quem assiste: o total que saía nesse momento vira o teto da subida, e a tela usa no máximo 75% dele
+  // (dividido entre quem está vendo). A cada 1 min sem aperto usando o teto, ele sobe 15% (a internet pode ter melhorado). Com uma pessoa só
+  // não dá para saber de quem é o aperto: aí vale só o freio daquela pessoa (frearAtraso). Só no registro, sem aviso na tela
+  const FOLGA_SUBIDA = 0.75;
+  const subida = () => S.subida || (S.subida = { kbps: 0, em: 0, livreDesde: 0, n: 0 });
+  function vigiarSubida() {
+    const sub = subida(), agora = Date.now();
+    const ps = S.local.tela ? todosPeers().filter((p) => p.pc.connectionState === 'connected' && S.estat[p.id] && S.estat[p.id].kbps > 150 && agora - (p.voltouEm || 0) >= 8000) : [];
+    sub.n = ps.length;
+    if (ps.length < 2) { sub.livreDesde = 0; return; }
+    const total = ps.reduce((t, p) => t + S.estat[p.id].kbps, 0);
+    const apertados = ps.filter((p) => agora - (p.freouEm || 0) < 3000 || (p.perdaLa || 0) > 0.02).length;
+    if (apertados === ps.length) {
+      sub.livreDesde = 0;
+      if (agora - sub.em < 5000) return;
+      const novo = Math.max(1500, Math.round(sub.kbps ? Math.min(sub.kbps, total) : total));
+      if (sub.kbps && Math.abs(novo - sub.kbps) / sub.kbps < 0.1) { sub.em = agora; return; }
+      sub.kbps = novo; sub.em = agora;
+      A.log.info('subida: todas as ' + ps.length + ' pessoas apertaram juntas (' + Math.round(total) + ' kbps saindo): a tela usa no máximo ' + Math.round(novo * FOLGA_SUBIDA) + ' kbps, o resto fica livre');
+      S.aplicarQualidadeTodos();
+    } else if (apertados === 0 && sub.kbps) {
+      if (!sub.livreDesde) sub.livreDesde = agora;
+      if (agora - sub.livreDesde > 60000 && total > sub.kbps * FOLGA_SUBIDA * 0.85) {
+        sub.kbps = Math.round(sub.kbps * 1.15); sub.livreDesde = agora;
+        A.log.info('subida: 1 min sem aperto, o teto sobe para ' + Math.round(sub.kbps * FOLGA_SUBIDA) + ' kbps');
+        S.aplicarQualidadeTodos();
+      }
+    } else sub.livreDesde = 0;
+  }
+  // o teto de cada pessoa (Mb/s) pela folga da subida
+  const tetoSubida = () => { const sub = subida(); return sub.kbps > 0 ? Math.max(1.5, (sub.kbps * FOLGA_SUBIDA) / 1000 / Math.max(1, sub.n)) : 999; };
+  S._vigiarSubida = vigiarSubida; // (para os testes)
   function frearAtraso(peer, rtt) {
     if (rtt == null || !S.local.tela) return;
     const atraso = peer.rttBase == null ? 0 : rtt - peer.rttBase;
@@ -1371,6 +1415,21 @@
   }
   // (0.7.3) quem transmite em modo jogo diz qual pacote é o som da tela: ele toca no volume das transmissões (e não como microfone)
   const somTelaDe = new Map(); // peerId -> id do pacote do som da tela
+  // (1.0.26) janela minimizada. Quem transmite: a janela que eu mostro minimizou (Windows, kms.js); avisa todo mundo e repete a cada 4 s
+  // enquanto durar (quem entra no meio recebe; quem assiste apaga sozinho em 10 s se parar de chegar). Quem assiste: guarda e a sala mostra
+  // "a janela está minimizada" por cima da imagem parada (salaui.js)
+  let tMin = null;
+  const avisarMin = () => { const v = !!(A.kms && A.kms.minimizada); for (const id of S.peers.keys()) S.enviarDC(id, { t: 'telaMin', v }); };
+  A.evt.on('kms:minimizada', (v) => { clearInterval(tMin); tMin = null; avisarMin(); if (v) tMin = setInterval(() => { if (!(A.kms && A.kms.minimizada)) { clearInterval(tMin); tMin = null; } else avisarMin(); }, 4000); });
+  const telaMin = new Map();
+  S.minimizada = (id) => { const t = telaMin.get(id); return !!t && Date.now() - t < 10000; };
+  A.evt.on('sala:dc', ({ de, dados }) => {
+    if (typeof dados !== 'string' || dados.length > 40 || !dados.includes('"telaMin"')) return;
+    let m; try { m = JSON.parse(dados); } catch (e) { return; }
+    if (!m || m.t !== 'telaMin') return;
+    if (m.v === true) telaMin.set(de, Date.now()); else telaMin.delete(de);
+    emit('telaMin', { id: de, v: m.v === true });
+  });
   A.evt.on('sala:dc', ({ de, dados }) => {
     if (typeof dados !== 'string' || !dados.includes('"somTela"')) return;
     let m; try { m = JSON.parse(dados); } catch (e) { return; }
@@ -1606,11 +1665,14 @@
             } else if (dA && fd > dA.f) {
               const ms = ((td - dA.t) / (fd - dA.f)) * 1000, desc = (fdr - dA.d) / Math.max(1, fd - dA.f + fdr - dA.d), fila = je > dA.je ? ((jd - dA.jd) / (je - dA.je)) * 1000 : 0;
               const impl = r.decoderImplementation || '', naPlaca = /External|D3D|Vaapi|VideoToolbox|MediaCodec/i.test(impl), quadroMs = 1000 / Math.max(10, r.framesPerSecond || 60);
+              // (1.0.26) a folga que ESTE aparelho pede de propósito (0,2 s para quem só assiste, como um vídeo) não é fila de PC lento: antes ela
+              // passava do limite de 120 ms sozinha e virava o aviso "meu PC não está dando conta" a cada 3 s, com 0,7 ms por quadro numa RX 580
+              const folga = Math.max(0, ...peer.pc.getReceivers().filter((x) => x.track && x.track.kind === 'video').map((x) => Number(x.jitterBufferTarget) || 0));
               const recebidos = fr - (dA.r || 0), atras = recebidos > 0 && (recebidos - (fd - dA.f) - (fdr - dA.d)) / recebidos > 0.1;
               // (1.0.4) no processador, fila e quadros para trás só contam com o decodificador realmente ocupado (40% do tempo de um quadro): com 1,5 ms
               // por quadro o que segura a fila é a internet ou o quadro inteiro que não veio, não este PC (era o aviso falso que baixava a tela para 360p)
               const ocupado = naPlaca || ms > quadroMs * 0.6; // (1.0.24) era 0,4: 8 ms a 60 fps com fila da internet virava "PC lento"
-              peer.decLento = e.h > 360 && ((!naPlaca && ms > quadroMs * 0.85) || (ocupado && (atras || fila > 120 || (e.perda < 1 && desc > 0.08)))) ? (peer.decLento || 0) + 1 : 0;
+              peer.decLento = e.h > 360 && ((!naPlaca && ms > quadroMs * 0.85) || (ocupado && (atras || fila > folga + 120 || (e.perda < 1 && desc > 0.08)))) ? (peer.decLento || 0) + 1 : 0;
               e.decMs = Math.round(ms * 10) / 10;
               // (1.0.0) o navegador decodifica pelo PROCESSADOR, mas a placa deste aparelho decodifica H.264: passa já para ela (como um vídeo do
               // YouTube, quem assiste só gasta internet). Sem esperar ficar lento. Uma vez por conexão
@@ -1762,6 +1824,8 @@
             const inf = A.kms.info() || {}, sdK = [...peer.senders.values()].find((x) => A.kms.ehTrilha(x.track)), ck = (sdK && A.kms.canalDe(sdK)) || {};
             Object.assign(s, { impl: 'KMS + VA-API (captura direta)', hw: true, w: ck.larg || inf.larg || 0, h: ck.alt || inf.alt || 0, captura: inf.fps || 0, canal: ck.id, alvoKbps: Math.max(env.targetBitrate ? Math.round(env.targetBitrate / 1000) : 0, Math.round(s.banda * 0.85)) }); // o alvo do WebRTC segue o que já se manda; a banda estimada diz até onde dá para subir
             if (s.alvoKbps && sdK) A.kms.taxaAlvo(s.alvoKbps, alvoDe(peer).mbps * 1000, sdK); // (0.7.6) a taxa do canal DESSA pessoa
+            // (1.0.26, passo 2) a prova de aperto dessa pessoa (fila na internet dela ou perda do lado de lá): o ritmo SÓ dela desce (as camadas)
+            if (sdK && A.kms.aperto && peer.pc.connectionState === 'connected') A.kms.aperto(sdK, (peer.freio || 1) < 1 || !!(remoto && remoto.fractionLost > 0.02));
             // (0.7.6) o Chromium às vezes começa o quadrinho na metade do ritmo (31 de 60 fps, comum depois de reiniciar a tela ou de a
             // conexão voltar) e só sai disso quando o codificador é reconfigurado: 3 s abaixo de 75% do canal, reconfigura (no máximo a cada 5 s)
             const fpsCanal = Math.min(ck.fps || inf.fps || 0, ck.fpsMed || 999);
@@ -1772,6 +1836,7 @@
             }
           }
           e.env = s; e.impl = s.impl;
+          peer.perdaLa = remoto && remoto.fractionLost > 0 ? remoto.fractionLost : 0; // (1.0.26) para vigiarSubida
           if (peer.pc.connectionState === 'connected' && Date.now() - (peer.voltouEm || 0) >= 8000) frearAtraso(peer, e.rtt);
           estabilizar(peer, s);
           if (!envio || s.fps > envio.fps) envio = { ...s, peers: 0 };
@@ -1779,6 +1844,7 @@
         S.estat[peer.id] = e;
       } catch (err) { /* conexão fechando */ }
     }
+    vigiarSubida();
     // Linux: a placa deveria estar codificando; se o Chromium caiu no codificador do processador (driver sem H.264, VA-API recusado), avisa UMA vez e diz o que fazer
     const rg = A.gpu && A.gpu.resultado;
     if (envio && envio.impl && !envio.hw && rg && rg.linux && rg.hw && !S._avisouCpu && ![...S.peers.values()].some((p) => p.eraHw)) { // a placa já codificou: é a queda passageira tratada acima

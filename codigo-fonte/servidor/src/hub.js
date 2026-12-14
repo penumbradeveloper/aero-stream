@@ -1162,7 +1162,9 @@ export class Hub {
   }
 
   async webSocketMessage(ws, mensagem) {
-    if (typeof mensagem !== 'string' || mensagem.length > 16384) return;
+    // (1.0.26) até 128 KB: a oferta da chamada com a tela do modo jogo (5 trilhas e todos os formatos da placa: H.264, H.265, AV1...) passava
+    // de 16 KB num app de verdade e era jogada fora calada: a conexão da tela nunca fechava (tela preta, "oferta sem resposta")
+    if (typeof mensagem !== 'string' || mensagem.length > 131072) return;
     let m;
     try { m = JSON.parse(mensagem); } catch (_) { return; }
     const a = ws.deserializeAttachment();

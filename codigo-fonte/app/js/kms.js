@@ -17,8 +17,30 @@
   const A = window.Aero;
   const K = (A.kms = {});
   const nativo = () => (window.aero && window.aero.kms) || null;
-  let trilha = null, escritor = null, tela = null, info = null, offQ = null, offF = null;
-  const workers = new Map(); // sender -> Worker
+  let trilha = null, escritor = null, tela = null, info = null, offQ = null, offF = null, offA = null;
+  // (1.0.26) a janela transmitida está minimizada (Windows): a sala e a chamada avisam quem assiste (kms:minimizada)
+  K.minimizada = false;
+  const minimizou = (v) => { v = !!v; if (v === K.minimizada) return; K.minimizada = v; A.log.info('janela transmitida', v ? 'minimizada' : 'de volta'); A.evt.emit('kms:minimizada', v); };
+  const workers = new Map(); // sender -> a pessoa no trabalhador comum ({ id, postMessage, terminate })
+  // (1.0.26) o trabalhador comum (um só para todas as pessoas: veja trabalhador()); some quando a última pessoa sai
+  let comum = null, proximoId = 1;
+  const senderDe = new Map(); // id -> sender
+  function aoComum(e) {
+    const m = e.data || {}, sender = senderDe.get(m.id); if (!sender) return;
+    if (m.t === 'idr') { /* esperando = ainda sem imagem, canal = começou a ver: rápido. Perda/fila: o 1º pedido depois de 3 s calmos sai na hora; repetidos, no máximo 1 por segundo (com uma codificação só, o quadro inteiro sai para todos) */ const agora = performance.now(), ult = ultPedidoDe.get(sender) || 0; ultPedidoDe.set(sender, agora); pedirInteiro(canalDe.get(sender), m.motivo === 'esperando' || m.motivo === 'canal' || agora - ult > 3000 ? 120 : 1000); }
+    else if (m.t === 'est') { K._est = m; K._ests.set(sender, m); }
+  }
+  function pessoaNoComum(sender) {
+    if (!comum) { comum = new Worker(urlTrabalhador()); comum.onmessage = aoComum; }
+    const id = proximoId++;
+    try { sender.transform = new RTCRtpScriptTransform(comum, { id }); } catch (e) { A.log.aviso('captura direta: transformação', e); if (!senderDe.size) { comum.terminate(); comum = null; } return null; }
+    senderDe.set(id, sender);
+    return {
+      id,
+      postMessage: (m) => { if (comum) comum.postMessage({ ...m, id }); },
+      terminate: () => { senderDe.delete(id); if (comum) comum.postMessage({ t: 'sair', id }); if (!senderDe.size && comum) { comum.terminate(); comum = null; } },
+    };
+  }
   const canalDe = new Map(); // sender -> número do canal
   const pedidoDe = new Map(); // sender -> { kbps, teto } (a taxa que a internet dessa pessoa aguenta)
   // número -> { alt, fps, kbps, ultTaxa, ultIdr, idrT, desde, q (quadros neste segundo), fpsMed, lento }
@@ -86,55 +108,72 @@
   //  - começa (e recomeça) sempre num quadro inteiro; os pedaços que chegam antes disso são jogados fora
   //  - o Chromium pediu um quadro inteiro (quem assiste perdeu algo: o quadrinho dele sai "inteiro") -> pede um à placa
   //  - um quadrinho foi descartado pelo Chromium: a fila cresce; com mais de 3 na fila, recomeça num quadro inteiro (no máximo ~50 ms atrasado)
+  // (1.0.26) UM TRABALHADOR SÓ para todas as pessoas (antes, um por pessoa): cada quadro da placa vai UMA vez para cá, com a lista de quem
+  // o recebe, em vez de uma cópia por pessoa (com 10 pessoas a 240 quadros/s eram 2400 cópias por segundo entre os processos). Cada pessoa
+  // continua com a sua fila e as suas regras, separadas pelo id que vai junto da transformação
   function trabalhador() {
-    let fila = [], esperandoInteiro = true, primeiro = true, quemEspera = null, ultT = 0, ultPedido = 0;
-    const st = { enviados: 0, descartados: 0, inteiros: 0, pedidos: 0 };
+    const pessoas = new Map(); // id -> estado
+    const nova = (id) => ({ id, fila: [], esperandoInteiro: true, primeiro: true, quemEspera: null, ultT: 0, ultPedido: 0, st: { enviados: 0, descartados: 0, inteiros: 0, pedidos: 0 } });
+    const de = (id) => { let p = pessoas.get(id); if (!p) { p = nova(id); pessoas.set(id, p); } return p; };
     // (0.7.6) a conexão está puxando quadros agora? Parada (ainda conectando, internet caída, codificador pausado) não pede quadro inteiro
     // à placa: antes cada pessoa nessa situação pedia um a cada 4 quadros, e a imagem de TODO MUNDO ficava pixelada e engasgada
-    const puxando = () => performance.now() - ultT < 300;
+    const puxando = (p) => performance.now() - p.ultT < 300;
     // pedido de quadro inteiro; enquanto ele não chega, pede de novo (a cada 250 ms): um pedido perdido deixava a tela preta para sempre
-    function pedir(motivo) { const agora = performance.now(); if (agora - ultPedido < 250) return; ultPedido = agora; st.pedidos++; postMessage({ t: 'idr', motivo }); }
-    function recomecar(motivo) { esperandoInteiro = true; fila = []; if (puxando()) pedir(motivo); }
+    function pedir(p, motivo) { const agora = performance.now(); if (agora - p.ultPedido < 250) return; p.ultPedido = agora; p.st.pedidos++; postMessage({ t: 'idr', motivo, id: p.id }); }
+    function recomecar(p, motivo) { p.esperandoInteiro = true; p.fila = []; if (puxando(p)) pedir(p, motivo); }
 
-    function chegou(q) {
-      if (esperandoInteiro) { if (!q.c) { st.descartados++; if (puxando()) pedir('esperando'); return; } esperandoInteiro = false; fila = []; }
-      fila.push(q);
-      if (fila.length > 3) { st.descartados += fila.length; recomecar('fila'); return; }
-      if (quemEspera) { const f = quemEspera; quemEspera = null; f(); }
+    function chegou(p, q) {
+      if (p.esperandoInteiro) { if (!q.c) { p.st.descartados++; if (puxando(p)) pedir(p, 'esperando'); return; } p.esperandoInteiro = false; p.fila = []; }
+      p.fila.push(q);
+      if (p.fila.length > 3) { p.st.descartados += p.fila.length; recomecar(p, 'fila'); return; }
+      if (p.quemEspera) { const f = p.quemEspera; p.quemEspera = null; f(); }
     }
 
-    self.onmessage = (e) => { const m = e.data; if (m && m.t === 'q') chegou(m); else if (m && m.t === 'est') postMessage({ t: 'est', ...st, fila: fila.length }); else if (m && m.t === 'canal') recomecar('canal'); };
+    self.onmessage = (e) => {
+      const m = e.data; if (!m) return;
+      if (m.t === 'q') { const q = { c: m.c, d: m.d }; for (const id of m.ids) { const p = pessoas.get(id); if (p) chegou(p, q); } return; }
+      const p = m.id != null ? pessoas.get(m.id) : null;
+      if (m.t === 'est') { for (const x of pessoas.values()) postMessage({ t: 'est', id: x.id, ...x.st, fila: x.fila.length }); }
+      else if (m.t === 'sair') pessoas.delete(m.id);
+      else if (p && m.t === 'canal') recomecar(p, 'canal');
+      else if (p && m.t === 'perda') recomecar(p, 'perda'); // perda: o mesmo que o Chromium pedir um quadro inteiro (quem assiste perdeu algo); usado nos testes
+    };
 
     // espera o quadro da placa por até 12 ms (normalmente ele chega antes do quadrinho)
-    const esperar = () => new Promise((ok) => { const t = setTimeout(() => { quemEspera = null; ok(); }, 12); quemEspera = () => { clearTimeout(t); ok(); }; });
+    const esperar = (p) => new Promise((ok) => { const t = setTimeout(() => { p.quemEspera = null; ok(); }, 12); p.quemEspera = () => { clearTimeout(t); ok(); }; });
 
     self.onrtctransform = (ev) => {
-      const tr = ev.transformer;
+      const tr = ev.transformer, id = tr.options && tr.options.id;
+      const p = de(id);
       tr.readable.pipeThrough(new TransformStream({
         async transform(quadro, saida) {
-          const voltou = !puxando(); ultT = performance.now();
-          if (quadro.type === 'key') { if (!primeiro) recomecar('pedido'); primeiro = false; }
-          else if (voltou && !primeiro) recomecar('voltou'); // a conexão voltou a puxar (a internet voltou): recomeça num quadro inteiro
-          if (esperandoInteiro) pedir('esperando');
-          if (!fila.length && !esperandoInteiro) await esperar();
-          const q = fila.shift();
+          if (pessoas.get(id) !== p) return; // essa pessoa saiu
+          const voltou = !puxando(p); p.ultT = performance.now();
+          if (quadro.type === 'key') { if (!p.primeiro) recomecar(p, 'pedido'); p.primeiro = false; }
+          else if (voltou && !p.primeiro) recomecar(p, 'voltou'); // a conexão voltou a puxar (a internet voltou): recomeça num quadro inteiro
+          if (p.esperandoInteiro) pedir(p, 'esperando');
+          if (!p.fila.length && !p.esperandoInteiro) await esperar(p);
+          const q = p.fila.shift();
           if (!q) return; // sem quadro da placa para este quadrinho: não manda nada
-          quadro.data = q.d.byteOffset === 0 && q.d.byteLength === q.d.buffer.byteLength ? q.d.buffer : q.d.slice().buffer;
-          if (q.c) st.inteiros++;
-          st.enviados++;
+          // o mesmo quadro vai para várias pessoas: cada uma leva a sua cópia (o Chromium fica com os bytes)
+          quadro.data = q.d.slice().buffer;
+          if (q.c) p.st.inteiros++;
+          p.st.enviados++;
           saida.enqueue(quadro);
         },
-      })).pipeTo(tr.writable).catch(() => { /* a conexão fechou */ });
+      })).pipeTo(tr.writable).catch(() => { /* a conexão fechou */ }).finally(() => { if (pessoas.get(id) === p) pessoas.delete(id); });
     };
   }
   const urlTrabalhador = () => K._url || (K._url = URL.createObjectURL(new Blob(['(' + trabalhador.toString() + ')()'], { type: 'text/javascript' })));
 
   // pedidos muito juntos viram um só, mas nenhum se perde (o de agora sai assim que der)
   // (por canal: o quadro inteiro de uma pessoa não pesa na imagem das outras)
-  function pedirInteiro(id) {
-    if (id == null) { for (const k of canais.keys()) pedirInteiro(k); return; }
+  // (1.0.26) com uma codificação só, o quadro inteiro sai para TODOS (é o pacote mais pesado): os pedidos de quem assiste (perdeu algo, fila)
+  // ficam a pelo menos 1 s um do outro; os do próprio Aero (alguém entrou, troca de canal) continuam rápidos (120 ms)
+  function pedirInteiro(id, minimo = 120) {
+    if (id == null) { for (const k of canais.keys()) pedirInteiro(k, minimo); return; }
     const c = canais.get(id); if (!c) return;
-    const agora = performance.now(), falta = 120 - (agora - (c.ultIdr || 0));
+    const agora = performance.now(), falta = minimo - (agora - (c.ultIdr || 0));
     if (falta > 0) { if (!c.idrT) c.idrT = setTimeout(() => { c.idrT = 0; pedirInteiro(id); }, falta); return; }
     c.ultIdr = agora; const n = nativo(); if (n) n.idr(id);
   }
@@ -215,8 +254,9 @@
 
   // liga a captura direta e devolve um MediaStream com a trilha (ou null, e a transmissão usa a captura normal)
   let comCore = null; // (Aero Core) a captura atual é do aero-core: a troca de resolução reabre ele com a mesma escolha (token)
-  K.iniciar = async ({ preset, core } = {}, teste) => {
-    K.parar(); comCore = core ? { tipos: core.tipos || 3 } : null;
+  let comJanela = false; // (1.0.26) Windows: a JANELA escolhida no seletor do Aero, pelo módulo (uma codificação só também no modo normal)
+  K.iniciar = async ({ preset, core, janela } = {}, teste) => {
+    K.parar(); comCore = core ? { tipos: core.tipos || 3 } : null; comJanela = !!janela && !core;
     const n = nativo(); if (!n) return null;
     const p = preset || { alt: 1080, fps: 60 };
     try {
@@ -230,7 +270,9 @@
     offQ = n.aoQuadro((q) => {
       if (!trilha) return;
       const d = q.d instanceof Uint8Array ? q.d : new Uint8Array(q.d), k = q.k | 0;
-      for (const [sd, w] of workers) if (canalDe.get(sd) === k) w.postMessage({ t: 'q', c: !!q.c, d });
+      const l = q.l | 0; // (1.0.26) a camada do quadro (0 = base; 1 e 2 podem ser pulados por quem tem internet fraca)
+      const ids = []; for (const [sd, w] of workers) if (canalDe.get(sd) === k && l <= 2 - nivelAtual(sd)) ids.push(w.id);
+      if (ids.length && comum) comum.postMessage({ t: 'q', c: !!q.c, d, ids });
       const ca = canais.get(k); if (ca) ca.q++;
       if (previa) { const cp = canalPrevia(); if (cp !== ultPrevia) { ultPrevia = cp; previa.esperando = true; } if (k === cp) decodificar(!!q.c, d); }
       bytesSeg += d.byteLength;
@@ -244,18 +286,19 @@
       try { const vf = new VideoFrame(tela, { timestamp: ts }); escritor.write(vf).catch(() => {}); } catch (e) { /* trilha fechada */ }
     });
     // (ignorarFimAte: o programa antigo saindo numa troca de resolução não é "a captura parou")
+    if (offA) offA(); offA = n.aoAviso ? n.aoAviso((a) => { if (trilha) minimizou(a && a.minimizada); }) : null;
     offF = n.aoFim((motivo) => { if (!trilha || performance.now() < ignorarFimAte) return; A.log.aviso('captura direta parou:', motivo); A.evt.emit('kms:fim', { motivo, trilha }); if (trilha) K.parar(); }); // a sala volta para a captura normal
     // (0.7.6) enquanto liga, o "parou" é do programa ANTERIOR saindo (o app recarregou ou voltou para a sala e ligou de novo): antes esse aviso
     // derrubava o programa novo e a transmissão caía para a captura normal. Se o novo falhar, a resposta abaixo já diz
     ignorarFimAte = Infinity;
-    const r = await n.iniciar({ fps: p.fps || 60, altura: p.alt || 1080, kbps: 2000, teste: !!teste, ...(core ? { core } : {}) }).catch((e) => ({ ok: false, erro: e.message }));
+    const r = await n.iniciar({ fps: p.fps || 60, altura: p.alt || 1080, kbps: 2000, teste: !!teste, ...(core ? { core } : {}), ...(comJanela ? { janela: true } : {}) }).catch((e) => ({ ok: false, erro: e.message }));
     ignorarFimAte = performance.now() + 500;
     K.ultimoErro = (r && r.erro) || '';
     if (!r || !r.ok) { A.log.aviso((core ? 'aero-core' : 'captura direta') + ' indisponível:', (r && r.erro) || '?'); K.parar(); return null; }
-    info = { larg: r.larg, alt: r.alt, fps: r.fps, core: !!core, tipo: r.tipo || 'tela' };
+    info = { larg: r.larg, alt: r.alt, fps: r.fps, core: !!core, tipo: r.tipo || (comJanela ? 'janela' : 'tela') };
     // o canal 0 já nasce com o programa. Começa baixo: a estimativa de banda do WebRTC começa baixa e sobe em 1-3 s (acima dela, os quadros atrasam na fila)
     canais.set(0, { alt: base.alt, fps: base.fps, kbps: 2000, ultTaxa: 0, ultIdr: 0, idrT: 0, desde: performance.now(), q: 0, fpsMed: 0, lento: 0 });
-    A.log.info(core ? 'aero-core ligado (' + info.tipo + '): ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (portal + PipeWire + VA-API, sem cópia)' : 'captura direta da placa ligada: ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (KMS + VA-API, sem cópia)');
+    A.log.info(comJanela ? 'aero-core ligado (janela do Windows): ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (uma codificação só)' : core ? 'aero-core ligado (' + info.tipo + '): ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (portal + PipeWire + VA-API, sem cópia)' : 'captura direta da placa ligada: ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (KMS + VA-API, sem cópia)');
     return new MediaStream([trilha]);
   };
 
@@ -265,7 +308,7 @@
     const n = nativo(); if (!trilha || !n) return false;
     ignorarFimAte = Infinity;
     const c0 = canais.get(0) || canais.values().next().value;
-    const r = await n.iniciar({ fps: fps || 60, altura: alt || 1080, kbps: (c0 && c0.kbps) || 2000, ...(comCore ? { core: comCore } : {}) }).catch((e) => ({ ok: false, erro: e.message }));
+    const r = await n.iniciar({ fps: fps || 60, altura: alt || 1080, kbps: (c0 && c0.kbps) || 2000, ...(comCore ? { core: comCore } : {}), ...(comJanela ? { janela: true } : {}) }).catch((e) => ({ ok: false, erro: e.message }));
     ignorarFimAte = performance.now() + 500;
     if (!trilha) return false;
     if (!r || !r.ok) { A.log.aviso('captura direta: não deu para trocar', (r && r.erro) || '?'); const t = trilha; A.evt.emit('kms:fim', { motivo: 'trocar', trilha: t }); K.parar(); return false; }
@@ -282,7 +325,7 @@
 
   K.parar = () => {
     fecharPrevia();
-    if (offQ) offQ(); if (offF) offF(); offQ = offF = null;
+    if (offQ) offQ(); if (offF) offF(); if (offA) offA(); offQ = offF = offA = null; minimizou(false);
     for (const w of workers.values()) w.terminate();
     workers.clear(); canalDe.clear(); pedidoDe.clear();
     for (const c of canais.values()) clearTimeout(c.idrT);
@@ -299,10 +342,10 @@
     if (!tr || workers.has(sender)) return;
     try {
       const caps = (RTCRtpSender.getCapabilities('video') || { codecs: [] }).codecs;
-      const h264 = caps.filter((c) => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine || ''));
+      const h264 = caps.filter((c) => /h264/i.test(c.mimeType) && /packetization-mode=1/.test(c.sdpFmtpLine || '') && !/profile-level-id=f4/i.test(c.sdpFmtpLine || '')); // (1.0.26) sem o 4:4:4: a placa não faz
       const ordem = (c) => (/profile-level-id=4d/.test(c.sdpFmtpLine) ? 0 : /profile-level-id=64/.test(c.sdpFmtpLine) ? 1 : 2); // a placa faz Main
       const extras = caps.filter((c) => /rtx|red|ulpfec/i.test(c.mimeType));
-      if (h264.length) tr.setCodecPreferences([...h264.sort((a, b) => ordem(a) - ordem(b)), ...extras]);
+      if (h264.length) { tr.setCodecPreferences([...h264.sort((a, b) => ordem(a) - ordem(b)), ...extras]); if (A.codec && A.codec.marcados) A.codec.marcados.add(tr); }
     } catch (e) { A.log.aviso('captura direta: codec', e); }
     try {
       if (tr.getHeaderExtensionsToNegotiate) {
@@ -310,9 +353,8 @@
         tr.setHeaderExtensionsToNegotiate(ex);
       }
     } catch (e) { A.log.aviso('captura direta: extensões', e); }
-    const w = new Worker(urlTrabalhador());
-    w.onmessage = (e) => { const m = e.data || {}; if (m.t === 'idr') pedirInteiro(canalDe.get(sender)); else if (m.t === 'est') { K._est = m; K._ests.set(sender, m); } };
-    try { sender.transform = new RTCRtpScriptTransform(w, {}); } catch (e) { A.log.aviso('captura direta: transformação', e); w.terminate(); return; }
+    const w = pessoaNoComum(sender);
+    if (!w) return;
     workers.set(sender, w);
     canalDe.set(sender, entrar(base, null));
     pedirInteiro(canalDe.get(sender)); // quem chegou começa num quadro inteiro
@@ -320,42 +362,63 @@
   K.recomecar = (sender) => { const w = workers.get(sender); if (w) w.postMessage({ t: 'canal' }); }; // (1.0.25) o envio dessa pessoa voltou depois de pausado: espera um quadro inteiro
   K.soltarSender = (sender) => {
     const w = workers.get(sender); if (!w) return;
-    w.terminate(); workers.delete(sender); K._ests.delete(sender); pedidoDe.delete(sender);
+    w.terminate(); workers.delete(sender); K._ests.delete(sender); pedidoDe.delete(sender); querDe.delete(sender); ultPedidoDe.delete(sender); nivelDe.delete(sender);
     const id = canalDe.get(sender); canalDe.delete(sender); talvezFechar(id);
   };
   K._ests = new Map();
 
-  // o canal para essas configurações: um que já existe igual (divide), ou um novo (se a placa tiver folga e houver número livre)
-  function entrar(o, kbps) {
-    for (const [id, c] of canais) if (mesmo(c, o)) return id;
-    const livre = [0, 1, 2, 3, 4, 5, 6, 7].find((i) => !canais.has(i));
-    if (livre != null && (!canais.size || (performance.now() > semCanalNovoAte && cabe(o)))) { abrirCanal(livre, o, kbps); return livre; }
-    // sem folga: o maior canal que já existe (a pessoa recebe a imagem de sempre; nada muda para os outros)
-    return canalPrevia() ?? (abrirCanal(0, o, kbps), 0);
+  // (1.0.26, transmissão nova) UMA codificação só: todo mundo entra no mesmo canal, no tamanho e no fps que quem transmite escolheu (veja
+  // desktop/captura/TRANSMISSAO-PLANO.md). Antes cada qualidade diferente abria mais um codificador e a tela de todos perdia fps (58 -> 30 com 4)
+  function entrar() {
+    if (canais.has(0)) return 0;
+    if (canais.size) return canalPrevia();
+    abrirCanal(0, base); return 0;
   }
 
   // (0.7.6) o tamanho e o ritmo que ESSA pessoa deve receber (a sala decide: a internet e o PC dela). Nunca acima do que você escolheu
+  // (1.0.26) não troca mais o canal da pessoa: todos recebem o mesmo vídeo. Só guarda o que a internet e o PC dela aguentam (alt/fps), que
+  // vira menos quadros SÓ para ela quando a placa montar os quadros que podem ser pulados (passo 2 do plano)
+  const querDe = new Map(), ultPedidoDe = new Map();
   K.ajustar = (sender, { alt, fps } = {}) => {
     if (!workers.has(sender) || !trilha) return;
-    const o = { alt: Math.min(base.alt, Math.max(144, Math.round(alt || base.alt))), fps: Math.min(base.fps, Math.max(10, Math.round(fps || base.fps))) };
-    const id = canalDe.get(sender), c = canais.get(id);
-    if (c && mesmo(c, o)) return;
-    const igual = [...canais].find(([, x]) => mesmo(x, o));
-    let novo;
-    if (!igual && c && ![...canalDe].some(([sd, v]) => v === id && sd !== sender)) {
-      if (px(o) > px(c) && !cabe(o, id)) return; // aumentar este canal passaria do que a placa aguenta
-      // sozinha no canal: o próprio canal muda (a placa refaz só esse codificador)
-      c.alt = o.alt; c.fps = o.fps; c.desde = performance.now(); c.lento = 0;
-      const n = nativo(); if (n && n.canal) n.canal(id, { alt: c.alt, fps: c.fps, kbps: c.kbps });
-      A.log.info('captura direta: canal ' + id + ' agora ' + c.alt + 'p ' + c.fps + ' fps');
-      novo = id;
+    querDe.set(sender, { alt: Math.min(base.alt, Math.round(alt || base.alt)), fps: Math.min(base.fps, Math.round(fps || base.fps)) });
+  };
+  K.querDe = (sender) => querDe.get(sender) || null;
+
+  // (1.0.26, passo 2) QUANTOS quadros cada pessoa recebe. A placa codifica uma vez, em camadas (desktop/captura/aero-va.c): 0 = todos (60),
+  // 1 = sem os T2 (30), 2 = só os T0 (15). A nitidez é a mesma; só o ritmo muda, e só para essa pessoa (nada a mais para quem transmite nem para
+  // os outros). SÓ DESCE COM PROVA DE APERTO (a sala diz: fila na internet dela = o freio de atraso, ou perda de pacotes do lado de lá): a
+  // estimativa de banda do WebRTC sozinha não serve (começa baixa e sobe devagar; com ela, gente com internet boa caía para 30). Desce um degrau
+  // depois de 2 s apertada; sobe um degrau depois de alguns segundos livre (2 s; se apertar de novo logo depois de subir, a próxima espera o
+  // dobro, até 60 s; 60 s estável volta a 2 s). E nunca acima do que a sala decidiu para o PC/internet dela (K.ajustar)
+  const nivelDe = new Map();
+  const nivelAtual = (sd) => { const v = nivelDe.get(sd); return v ? Math.max(v.n, pisoDe(sd)) : 0; };
+  // o fps que a sala decidiu para essa pessoa (o PC dela não dá conta de decodificar, por exemplo), em degraus. Só o fps: o tamanho que a sala
+  // pede (pelo tamanho em que a tela aparece para ela, ou pela internet) não vira menos quadros (a internet apertada já chega por K.aperto)
+  function pisoDe(sd) {
+    const q = querDe.get(sd); if (!q || !base.fps) return 0;
+    return q.fps <= base.fps / 4 ? 2 : q.fps <= base.fps / 2 ? 1 : 0;
+  }
+  K.nivelDe = (sender) => nivelAtual(sender);
+  K.aperto = (sd, apertado) => {
+    if (!workers.has(sd)) return;
+    const agora = performance.now(), v = nivelDe.get(sd) || { n: 0, apertoDesde: 0, livreDesde: agora, espera: 2000, subiuEm: 0, mudouEm: 0 };
+    const antes = nivelAtual(sd);
+    if (apertado) {
+      v.livreDesde = 0; if (!v.apertoDesde) v.apertoDesde = agora;
+      if (v.n < 2 && agora - v.apertoDesde >= 2000 && agora - v.mudouEm >= 2000) {
+        v.n++; v.mudouEm = agora; v.apertoDesde = agora;
+        if (agora - v.subiuEm < 10000) v.espera = Math.min(60000, v.espera * 2); // subiu cedo demais
+      }
     } else {
-      novo = igual ? igual[0] : entrar(o, c && c.kbps);
-      if (novo === id) return;
-      canalDe.set(sender, novo); talvezFechar(id);
+      if (!v.livreDesde) { v.livreDesde = agora; if (agora - v.subiuEm > 10000) v.espera = 2000; } // folgou: a espera dobrada só vale para quem acabou de falhar ao subir
+      v.apertoDesde = 0;
+      if (v.n > 0 && agora - v.livreDesde >= v.espera && agora - v.mudouEm >= 1500) { v.n--; v.mudouEm = v.subiuEm = agora; v.livreDesde = agora; }
+      else if (v.n === 0 && agora - v.mudouEm > 60000) v.espera = 2000;
     }
-    workers.get(sender).postMessage({ t: 'canal' }); // recomeça num quadro inteiro do canal novo
-    pedirInteiro(novo);
+    nivelDe.set(sd, v);
+    const depois = nivelAtual(sd);
+    if (depois !== antes) A.log.info('tela: uma pessoa agora recebe ' + Math.round((base.fps || 60) / [1, 2, 4][depois]) + ' quadros/s (' + (depois > antes ? 'a internet dela apertou' : 'a internet dela folgou') + ')');
   };
   // o canal dessa pessoa (para as estatísticas)
   K.canalDe = (sender) => { const id = canalDe.get(sender), c = canais.get(id); if (!c) return null; const larg = info && info.alt ? Math.round((info.larg * Math.min(c.alt, info.alt)) / info.alt) & ~1 : 0; return { id, alt: Math.min(c.alt, (info && info.alt) || c.alt), larg, fps: c.fps, fpsMed: c.fpsMed, kbps: c.kbps }; };
@@ -369,8 +432,11 @@
     const agora = performance.now();
     for (const [id, c] of canais) {
       let k = Infinity;
-      for (const [sd, v] of canalDe) if (v === id) { const p = pedidoDe.get(sd); if (p) k = Math.min(k, Math.min(p.teto > 0 ? p.teto : 50000, Math.max(500, Math.round(p.kbps * 0.92)))); }
-      if (!Number.isFinite(k)) continue;
+      // (1.0.26) a MAIOR entre as pessoas (antes a menor: a internet fraca de uma baixava a qualidade de todas). Quem não aguenta essa taxa
+      // perde quadros só para si (passo 2 do plano)
+      k = 0;
+      for (const [sd, v] of canalDe) if (v === id) { const p = pedidoDe.get(sd); if (p) k = Math.max(k, Math.min(p.teto > 0 ? p.teto : 50000, Math.max(500, Math.round(p.kbps * 0.92)))); }
+      if (!(k > 0)) continue;
       const caiu = k < c.kbps * 0.8, subiu = k > c.kbps * 1.25; // os mesmos limites do aero-kms (abaixo disso ele ignora)
       if ((caiu && agora - c.ultTaxa > 250) || (subiu && agora - c.ultTaxa > 2000)) { c.kbps = k; c.ultTaxa = agora; n.taxa(k, id); }
     }
@@ -390,7 +456,7 @@
       fecharCanal(idNovo); pedirInteiro(maior);
       for (const c of canais.values()) { c.lento = 0; c.desde = agora; }
     }
-    for (const w of workers.values()) w.postMessage({ t: 'est' });
+    if (comum) comum.postMessage({ t: 'est' });
     return med;
   };
   // o bloco da aba Transmitir: ligar/desligar e instalar (uma vez, com a senha do sistema)

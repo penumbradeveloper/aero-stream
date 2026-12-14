@@ -265,6 +265,7 @@
       if (n === 1 && k === 'res' && +v > 1080 && +c.fps > 60) c.fps = 60;
       mudar(k, v);
       const q = G.presetUsuario(); voltar('res', q.alt); voltar('fps', q.fps);
+      G.avisarQualidade(q);
     };
     segs.res = U.seg(G.RESOLUCOES.map((x) => [String(x), cad(x <= mr, nome(x))]), String(p.alt), mudarCom('res'));
     segs.fps = U.seg(G.FPS.map((x) => [String(x), cad(x <= mf, x + ' fps')]), String(p.fps), mudarCom('fps'));
@@ -340,4 +341,80 @@
     if (st.n === 6 && !(reserva && reserva()) && G.imagemVerde(video)) G.decodificadorFalhou();
   };
   G.codecAtual = () => (G.usaPlaca() ? 'h264-alto' : 'vp8');
+
+  // (1.0.26) TESTE ÚNICO DE QUALIDADE + AVISO ÚNICO. Ao escolher uma qualidade acima de 1080p 60, a placa codifica por ~2 s o máximo que
+  // consegue (4K e 1080p, pelo codificador da própria placa) e o resultado fica guardado até a placa ou o driver mudar. Se a escolha
+  // passar do que ela aguenta, aparece UMA vez um aviso curto com "Não mostrar de novo"; a escolha vale mesmo assim.
+  // Sem codificador da placa no WebCodecs (o Linux codifica pelo Aero Core) não há medida e não há aviso: nunca um falso alarme.
+  // Nunca roda transmitindo ou em chamada com a tela ligada (o jogo vem primeiro): aí só vale o resultado guardado.
+  const VERSAO_QUAL = 1;
+  const pixels = (alt) => Math.round((alt * 16) / 9) * alt;
+  async function medirMaximo(larg, alt, ms = 1000, acel = 'prefer-hardware') {
+    if (!window.VideoEncoder || !window.VideoFrame || !window.OffscreenCanvas) return null;
+    const cfg = { codec: alt > 1080 ? 'avc1.640033' : 'avc1.64002a', width: larg, height: alt, bitrate: alt > 1080 ? 40e6 : 12e6, framerate: 60, hardwareAcceleration: acel, latencyMode: 'realtime', avc: { format: 'annexb' } };
+    try { const c = await VideoEncoder.isConfigSupported(cfg); if (!c || !c.supported) return null; } catch (e) { return null; }
+    // dois quadros prontos na placa (WebGL), alternados: a medida é do codificador, não do desenho
+    const cv = new OffscreenCanvas(larg, alt), gl = cv.getContext('webgl2') || cv.getContext('webgl');
+    if (!gl) return null;
+    const quadros = [];
+    for (const [r, g2, b] of [[0.8, 0.2, 0.1], [0.1, 0.4, 0.9]]) { gl.clearColor(r, g2, b, 1); gl.clear(gl.COLOR_BUFFER_BIT); quadros.push(new VideoFrame(cv, { timestamp: 0 })); }
+    let saiu = 0, erro = false;
+    const enc = new VideoEncoder({ output: () => { saiu++; }, error: () => { erro = true; } });
+    try {
+      enc.configure(cfg);
+      const t0 = performance.now(); let n = 0;
+      while (!erro && performance.now() - t0 < ms) {
+        if (enc.encodeQueueSize < 3) { const q = new VideoFrame(quadros[n % 2], { timestamp: n * 16667 }); enc.encode(q, { keyFrame: n === 0 }); q.close(); n++; }
+        else await new Promise((r) => setTimeout(r, 1));
+      }
+      const fim = performance.now(); await enc.flush();
+      return erro ? null : (saiu * 1000) / Math.max(1, fim - t0);
+    } catch (e) { return null; } finally { try { enc.close(); } catch (e) { /* ok */ } quadros.forEach((q) => q.close()); }
+  }
+  G._medirMaximo = medirMaximo; // (para os testes)
+  const transmitindo = () => !!((A.sala && A.sala.ativa && A.sala.local && A.sala.local.tela) || (A.chamada && A.chamada.compartilhando && A.chamada.compartilhando()));
+  let medindoQual = null;
+  G.capacidade = async ({ medir: podeMedir = true } = {}) => {
+    if (!A.plat.desktop) return null;
+    const inf = A.infoPC ? await A.infoPC() : {};
+    const chave = VERSAO_QUAL + '|' + (inf.placaId || '?') + '|' + (inf.flagsId || '');
+    const c = A.cfg.v.qualCache;
+    if (c && c.chave === chave) return c.r;
+    if (!podeMedir || transmitindo() || G.testando) return null;
+    if (medindoQual) return medindoQual;
+    medindoQual = (async () => {
+      const f4k = await medirMaximo(3840, 2160, 1000), f1080 = await medirMaximo(1920, 1080, 800);
+      const r = f4k || f1080 ? { f4k: Math.round(f4k || 0), f1080: Math.round(f1080 || 0) } : { semPlaca: true };
+      A.log.info('qualidade: teste da placa', JSON.stringify(r));
+      A.cfg.v.qualCache = { chave, r, quando: Date.now() }; A.cfg.salvar();
+      return r;
+    })().finally(() => { medindoQual = null; });
+    return medindoQual;
+  };
+  // o máximo de quadros/s nessa altura, pela medida mais próxima (a capacidade da placa é aproximadamente em pixels por segundo)
+  G.fpsMaximo = (r, alt) => {
+    if (!r || r.semPlaca) return Infinity;
+    const base = alt > 1080 && r.f4k ? [r.f4k, 2160] : r.f1080 ? [r.f1080, 1080] : [r.f4k, 2160];
+    return (base[0] * pixels(base[1])) / pixels(alt);
+  };
+  G.talvezNaoAguente = (r, alt, fps) => G.fpsMaximo(r, alt) < fps * 1.1; // 10% de folga: o jogo também usa a placa
+  G.avisarQualidade = async (p) => {
+    try {
+      const av = A.cfg.v.avisoQualidade || {};
+      if (av.nunca || !p || pixels(p.alt) * p.fps <= pixels(1080) * 60) return false;
+      const qual = p.alt + 'p' + p.fps;
+      if ((av.vistos || []).includes(qual)) return false;
+      const r = await G.capacidade();
+      if (!r || !G.talvezNaoAguente(r, p.alt, p.fps)) return false;
+      const a2 = A.cfg.v.avisoQualidade || {}; a2.vistos = [...(a2.vistos || []), qual].slice(-20); A.cfg.v.avisoQualidade = a2; A.cfg.salvar();
+      A.log.info('qualidade: aviso de que o PC talvez não aguente', qual, 'máx ~' + Math.round(G.fpsMaximo(r, p.alt)) + ' fps');
+      A.ui.modal(null, A.h('p', { estilo: { 'font-size': '17px', margin: '4px 0' } }, T('Talvez o seu computador não aguente esta qualidade; uma menor fica melhor para quem assiste.', 'Your computer may not handle this quality; a lower one looks better for viewers.')), {
+        acoes: [
+          { texto: T('Não mostrar de novo', "Don't show again"), tipo: 'sec', onclick: (fechar) => { const a3 = A.cfg.v.avisoQualidade || {}; a3.nunca = true; A.cfg.v.avisoQualidade = a3; A.cfg.salvar(); fechar(); } },
+          { texto: T('Entendi', 'Got it'), valor: true },
+        ],
+      });
+      return true;
+    } catch (e) { A.log.aviso('qualidade: aviso', e); return false; }
+  };
 })();

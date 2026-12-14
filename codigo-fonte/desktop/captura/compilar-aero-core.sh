@@ -27,12 +27,12 @@ fi
 # só as bibliotecas do sistema ficam de fora (pelo pkg-config do sistema); o FFmpeg entra estático
 SIS="libva libva-drm libdrm egl glesv2 gbm gio-2.0 gio-unix-2.0 libpipewire-0.3"
 cc -O2 -pthread -o "$SAIDA/aero-core" "$AQUI/aero-core.c" \
-  -I"$TRAB/ff/include" $(pkg-config --cflags $SIS) \
+  -I"$TRAB/ff/include" -I"$AQUI/terceiros" $(pkg-config --cflags $SIS) \
   "$TRAB/ff/lib/libavfilter.a" "$TRAB/ff/lib/libavcodec.a" "$TRAB/ff/lib/libavutil.a" \
   $(pkg-config --libs $SIS) -lm -ldl
 strip "$SAIDA/aero-core"
 # o hash da fonte (o mesmo que o app calcula): o app só usa o pronto se for da mesma versão do código
-cat "$AQUI/aero-core.c" "$AQUI/aero-kms.c" | sha256sum | cut -c1-16 > "$SAIDA/aero-core.hash"
+cat "$AQUI/aero-core.c" "$AQUI/aero-kms.c" "$AQUI/aero-va.c" | sha256sum | cut -c1-16 > "$SAIDA/aero-core.hash"
 "$SAIDA/aero-core" --sonda
 mkdir -p "$FINAL" && cp "$SAIDA/aero-core" "$SAIDA/aero-core.hash" "$FINAL/"
 echo "aero-core pronto: $FINAL/aero-core ($(cat "$SAIDA/aero-core.hash"))"

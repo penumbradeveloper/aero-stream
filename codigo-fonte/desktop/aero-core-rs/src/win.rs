@@ -28,10 +28,13 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::IsIconic;
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use crate::win_fonte::{Amostra, Duplicacao, Hdr, Quadro};
 
 fn linha(l: &str) { crate::aero_core_linha(l.as_ptr(), l.len()); }
 // (AERO_CORE_DEPURAR=1) cada passo dos primeiros quadros de cada canal, para achar onde algo cai
@@ -95,6 +98,8 @@ unsafe fn textura(dev: &ID3D11Device, w: u32, h: u32, fmt: DXGI_FORMAT, bind: D3
 struct Codificador {
   mft: IMFTransform, api: Option<ICodecAPI>, eventos: Option<IMFMediaEventGenerator>, assinc: bool,
   pedidos: u32, n: i64, fps: u32, tempos: VecDeque<(i64, u64)>, cabecalho: Vec<u8>, fornece: bool, tamSaida: u32,
+  vbr: bool, // (1.0.26) taxa variável com teto (média = teto) aceita pelo codificador
+  camadas: u32, buracos: bool, // (1.0.26) quantas camadas de quadros o codificador faz (1 = nenhuma) e se o SPS já diz "buraco permitido"
 }
 
 unsafe fn variantU32(v: u32) -> VARIANT { VARIANT::from(v) }
@@ -133,6 +138,14 @@ impl Codificador {
     }
     // o da placa lê a imagem direto da memória dela; o de software (só nos testes) não aceita e lê pela cópia que o Media Foundation faz
     let _ = mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, mgr.as_raw() as usize);
+    // (1.0.26, passo 2) CAMADAS de quadros: o codificador faz T0/T1/T2 (1 de cada 4 é a base; metade ninguém usa como base). Quem tem
+    // internet fraca recebe menos quadros, sem nada a mais aqui. Pedido antes dos formatos (alguns só aceitam assim) e de novo depois.
+    // Quem não fizer (recusa) segue sem camadas, como antes. AERO_CORE_CAMADAS=1 desliga (para comparar)
+    let querCamadas: u32 = std::env::var("AERO_CORE_CAMADAS").ok().and_then(|v| v.parse().ok()).unwrap_or(3).clamp(1, 3);
+    let mut camadas = 1u32;
+    if querCamadas > 1 { if let Ok(api) = mft.cast::<ICodecAPI>() {
+      for n in (2..=querCamadas).rev() { if api.SetValue(&CODECAPI_AVEncVideoTemporalLayerCount, &variantU32(n)).is_ok() { camadas = n; break; } }
+    } }
     let t = MFCreateMediaType()?;
     t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
     t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264)?;
@@ -153,14 +166,20 @@ impl Codificador {
     e.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
     mft.SetInputType(0, &e, 0)?;
     let api = mft.cast::<ICodecAPI>().ok();
+    let mut vbr = false;
     if let Some(api) = &api {
       // ao vivo: sem quadros B, sem esperar quadros futuros, taxa constante; quadro inteiro só quando pedido (ou a cada 4 s)
       let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &VARIANT::from(true));
-      let _ = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &variantU32(eAVEncCommonRateControlMode_CBR.0 as u32));
+      // (1.0.26) taxa variável com teto, com a média no próprio teto: em movimento sai igual à taxa fixa e a tela parada gasta menos (medido
+      // no VA-API: -15%). Codificador que recusar: taxa fixa, como antes
+      vbr = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &variantU32(eAVEncCommonRateControlMode_PeakConstrainedVBR.0 as u32)).is_ok()
+        && api.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &variantU32(kbps * 1000)).is_ok();
+      if !vbr { let _ = api.SetValue(&CODECAPI_AVEncCommonRateControlMode, &variantU32(eAVEncCommonRateControlMode_CBR.0 as u32)); }
       let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variantU32(kbps * 1000));
       let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &variantU32(0));
       let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &variantU32(fps * 4));
       let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &variantU32(0)); // o mais rápido: o jogo vem primeiro
+      if camadas > 1 { let _ = api.SetValue(&CODECAPI_AVEncVideoTemporalLayerCount, &variantU32(camadas)); } // (de novo: alguns só valem depois dos formatos)
     }
     let info = mft.GetOutputStreamInfo(0)?;
     let fornece = info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 | MFT_OUTPUT_STREAM_CAN_PROVIDE_SAMPLES.0 as u32) != 0;
@@ -168,10 +187,16 @@ impl Codificador {
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
     mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)?;
     let eventos = if assinc { Some(mft.cast::<IMFMediaEventGenerator>()?) } else { None };
-    Ok(Self { mft, api, eventos, assinc, pedidos: 0, n: 0, fps, tempos: VecDeque::new(), cabecalho, fornece, tamSaida: info.cbSize.max(1 << 20) })
+    linha(&format!("CAMADAS {} (taxa {})", camadas, if vbr { "variavel com teto" } else { "fixa" }));
+    Ok(Self { mft, api, eventos, assinc, pedidos: 0, n: 0, fps, tempos: VecDeque::new(), cabecalho, fornece, tamSaida: info.cbSize.max(1 << 20), vbr, camadas, buracos: false })
   }
 
-  unsafe fn taxa(&self, kbps: u32) { if let Some(a) = &self.api { let _ = a.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variantU32(kbps * 1000)); } }
+  unsafe fn taxa(&self, kbps: u32) {
+    if let Some(a) = &self.api {
+      if self.vbr { let _ = a.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &variantU32(kbps * 1000)); }
+      let _ = a.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &variantU32(kbps * 1000));
+    }
+  }
 
   // os avisos do codificador (assíncrono): "pode mandar mais um" e "tem um pronto"
   unsafe fn bombear(&mut self, id: usize) -> windows::core::Result<()> {
@@ -226,7 +251,10 @@ impl Codificador {
     let _ = cb.Unlock();
     // quadro inteiro sem o SPS/PPS na frente (alguns codificadores mandam só uma vez): põe, para quem entrar no meio conseguir abrir
     let semSps = inteiro && !tem_nal(&dados, 7) && !self.cabecalho.is_empty();
-    mandarPacote(id, inteiro, us, if semSps { [self.cabecalho.as_slice(), dados.as_slice()].concat() } else { dados });
+    let dados = if semSps { [self.cabecalho.as_slice(), dados.as_slice()].concat() } else { dados };
+    // (1.0.26) a camada do quadro (pelo próprio H.264) e o vídeo pronto para alguém pular quadros (veja camadas.rs)
+    let (camada, dados) = if self.camadas > 1 { crate::camadas::analisar(&dados, self.camadas, &mut self.buracos) } else { (0, dados) };
+    mandarPacote(id, inteiro, camada, us, dados);
     Ok(true)
   }
 }
@@ -248,11 +276,47 @@ fn tem_nal(d: &[u8], tipo: u8) -> bool {
   false
 }
 
+// o relógio do Windows.Graphics.Capture (SystemRelativeTime) em µs: o da reserva usa o mesmo, para os canais não verem o tempo pular
+fn qpcUs() -> u64 { unsafe { let (mut c, mut f) = (0i64, 0i64); let _ = QueryPerformanceCounter(&mut c); let _ = QueryPerformanceFrequency(&mut f); if f <= 0 { return agoraUs(); } ((c as i128) * 1_000_000 / f as i128) as u64 } }
+
+// a imagem (da captura ou da reserva) -> `destino` (BGRA): em 16 bits (HDR) pela conversão; em 8 bits, cópia direta
+unsafe fn porNaCopia(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, hdr: &mut Option<Hdr>, origem: &ID3D11Texture2D, fp16: bool, destino: &ID3D11Texture2D, w: u32, h: u32) -> windows::core::Result<()> {
+  match (fp16, hdr.as_mut()) {
+    (true, Some(c)) => c.converter(dev, ctx, origem, destino, w, h),
+    (true, None) => Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL)),
+    _ => { ctx.CopyResource(destino, origem); Ok(()) }
+  }
+}
+
+// (1.0.26) a captura normal está preta/parada: a duplicação da tela mostra imagem de verdade? Só nesse caso ela vira a fonte.
+// `parado`: a captura normal parou de mandar imagem; aí a duplicação tem que ver a tela MUDANDO (não só a primeira imagem)
+// Devolve também a imagem que conferiu (BGRA), para quem assiste já receber ela, sem esperar a tela mudar
+unsafe fn testarReserva(dev: &ID3D11Device, ctx: &ID3D11DeviceContext, saida: &IDXGIOutput, hdr: &mut Option<Hdr>, parado: bool) -> Option<(Duplicacao, ID3D11Texture2D)> {
+  let mut d = Duplicacao::nova(dev, saida, hdr.is_some()).ok()?;
+  let tmp = textura(dev, d.w, d.h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE).ok()?;
+  let mut am = Amostra::nova(dev).ok()?;
+  for n in 0..3 {
+    match d.proximo(if n == 0 { 100 } else { 400 }) {
+      Quadro::Novo(t) => {
+        if n == 0 && parado { continue; }
+        let fp16 = d.hdr();
+        porNaCopia(dev, ctx, hdr, &t, fp16, &tmp, d.w, d.h).ok()?;
+        d.soltar();
+        am.copiar(ctx, &tmp, d.w, d.h);
+        return if am.ler(ctx, true) == Some(false) { Some((d, tmp)) } else { None };
+      }
+      Quadro::Nenhum => {}
+      Quadro::Perdida => return None,
+    }
+  }
+  None
+}
+
 fn agoraUs() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0) }
 
-fn mandarPacote(id: usize, inteiro: bool, us: u64, dados: Vec<u8>) {
+fn mandarPacote(id: usize, inteiro: bool, camada: u8, us: u64, dados: Vec<u8>) {
   let mut p = Vec::with_capacity(15 + dados.len());
-  p.extend_from_slice(b"AK"); p.push((inteiro as u8) | ((id as u8) << 4));
+  p.extend_from_slice(b"AK"); p.push((inteiro as u8) | ((camada.min(2) & 3) << 1) | ((id as u8) << 4)); // bits 1-2: a camada (1.0.26)
   p.extend_from_slice(&(dados.len() as u32).to_le_bytes()); p.extend_from_slice(&us.to_le_bytes()); p.extend_from_slice(&dados);
   crate::aero_core_saida(p.as_ptr(), p.len());
 }
@@ -402,13 +466,31 @@ unsafe fn capturar(args: Vec<String>, cmds: Receiver<String>) -> windows::core::
   if video.is_none() { if teste { linha("PLACA sem processador de video (teste: converte pelo processador)"); } else { linha("ERRO passo video-device sem processador de video"); return Ok(4); } }
   let placa = Placa { video, dev: dev.clone(), ctx: ctx.clone(), mgr };
 
+  // (1.0.26) HDR: com ele ligado no monitor, a imagem vem em 16 bits e é trazida para cores normais na placa (win_fonte.rs). Sem o
+  // compilador de sombreadores do Windows, fica como antes (8 bits). AERO_CORE_HDR=0 desliga
+  let saida = crate::win_fonte::saidaDo(&dev, mon);
+  let querHdr = std::env::var("AERO_CORE_HDR").map(|v| v != "0").unwrap_or(true) && crate::win_fonte::hdrLigado(saida.as_ref());
+  let mut hdr: Option<Hdr> = if querHdr { Hdr::novo(&dev, crate::win_fonte::brancoSdr(mon)) } else { None };
+  if querHdr { linha(if hdr.is_some() { "HDR ligado no monitor: convertendo para cores normais" } else { "HDR ligado no monitor, mas sem a conversao (cores podem sair lavadas)" }); }
+  let fmt = if hdr.is_some() { DirectXPixelFormat::R16G16B16A16Float } else { DirectXPixelFormat::B8G8R8A8UIntNormalized };
+  // (1.0.26) RESERVA pela duplicação da tela (só para tela inteira; janela não tem). AERO_CORE_RESERVA=0 desliga, =1 já começa por ela
+  let modoReserva = std::env::var("AERO_CORE_RESERVA").unwrap_or_default();
+  let podeReserva = janela == 0 && saida.is_some() && modoReserva != "0";
+  let mut reserva: Option<Duplicacao> = None; let mut falhasReserva = 0u32;
+  let mut amostra = if podeReserva { Amostra::nova(&dev).ok() } else { None };
+  let mut pretoDesde: Option<std::time::Instant> = None; let mut ultimaAmostra = std::time::Instant::now();
+  let mut ultimaTentativa: Option<std::time::Instant> = None; let mut tentativas = 0u32; let inicio = std::time::Instant::now(); let mut ultimaCaptura = std::time::Instant::now();
+  if podeReserva && modoReserva == "1" { if let Some(s) = saida.as_ref() { if let Ok(d) = Duplicacao::nova(&dev, s, hdr.is_some()) { reserva = Some(d); linha("FONTE reserva (duplicacao da tela, pedida)"); } } }
+  // (1.0.26) janela minimizada: o Windows para de mandar imagem dela. Avisa o app (quem assiste vê um aviso em vez de imagem parada)
+  let mut minimizada = false; let mut olhouJanela = std::time::Instant::now() - std::time::Duration::from_secs(1);
+
   // o que capturar
   let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>().passo("interop")?;
   let item: GraphicsCaptureItem = if janela != 0 { interop.CreateForWindow(hwnd).passo("item-janela")? } else { interop.CreateForMonitor(mon).passo("item-tela")? };
   linha(&format!("TIPO {}", if janela != 0 { 2 } else { 1 }));
   let d3d: IDirect3DDevice = CreateDirect3D11DeviceFromDXGIDevice(&dev.cast::<IDXGIDevice>().passo("dxgi")?).passo("winrt-device")?.cast().passo("winrt-cast")?;
   let mut tam = item.Size().passo("tamanho")?;
-  let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, tam).passo("pool")?;
+  let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d, fmt, 2, tam).passo("pool")?;
   let aviso = CreateEventW(None, false, false, None)?; let av = aviso.0 as isize;
   let tQuadro = pool.FrameArrived(&TypedEventHandler::new(move |_: Ref<Direct3D11CaptureFramePool>, _: Ref<windows::core::IInspectable>| { let _ = SetEvent(HANDLE(av as *mut _)); Ok(()) })).passo("aviso-quadro")?;
   let fechou = Arc::new(AtomicBool::new(false)); let f2 = fechou.clone();
@@ -427,7 +509,7 @@ unsafe fn capturar(args: Vec<String>, cmds: Receiver<String>) -> windows::core::
   let mut pronto = false; let mut temImagem = false; let mut ultimaImagem = std::time::Instant::now(); let mut usUltimo = agoraUs();
   let mut codigo = 0;
   'laco: loop {
-    WaitForSingleObject(aviso, 5);
+    WaitForSingleObject(aviso, if reserva.is_some() { 1 } else { 5 });
     // comandos
     loop {
       match cmds.try_recv() {
@@ -447,30 +529,91 @@ unsafe fn capturar(args: Vec<String>, cmds: Receiver<String>) -> windows::core::
       }
     }
     if fechou.load(Ordering::SeqCst) { linha("FIM fonte"); codigo = 0; break; }
-    // a imagem mais nova (as anteriores são descartadas: nunca acumula atraso)
+    if janela != 0 && olhouJanela.elapsed().as_millis() >= 500 {
+      olhouJanela = std::time::Instant::now();
+      let m = IsIconic(hwnd).as_bool();
+      if m != minimizada { minimizada = m; linha(if m { "JANELA minimizada" } else { "JANELA normal" }); }
+    }
+    // o tamanho da imagem mudou: refaz a imagem e os canais no tamanho novo (o próximo quadro já vem certo)
+    macro_rules! novoTamanho { ($w:expr, $h:expr) => {{
+      tam = SizeInt32 { Width: ($w as i32).max(2), Height: ($h as i32).max(2) };
+      copia = textura(&dev, tam.Width as u32, tam.Height as u32, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?;
+      cw = par(tam.Width).min(tam.Width as u32); ch = par(tam.Height).min(tam.Height as u32);
+      linha(&format!("FONTE {} {}", tam.Width, tam.Height));
+      for id in 0..CANAIS { if let Some(c) = canais[id].take() { pedidos[id] = Some((c.alt, c.fps, c.kbps)); } }
+    }}; }
+    // a imagem mais nova (as anteriores são descartadas: nunca acumula atraso). Mesmo na reserva a captura normal é esvaziada
     let mut novo = None;
     while let Ok(f) = pool.TryGetNextFrame() { novo = Some(f); }
-    if let Some(f) = novo {
+    let mut chegou = false;
+    if let Some(d) = reserva.as_mut() {
+      drop(novo);
+      match d.proximo(4) {
+        Quadro::Novo(t) => {
+          if d.w != tam.Width as u32 || d.h != tam.Height as u32 { let (w, h) = (d.w, d.h); novoTamanho!(w, h); } // (sem perder esta imagem)
+          let fp16 = d.hdr();
+          if let Err(e) = porNaCopia(&dev, &ctx, &mut hdr, &t, fp16, &copia, tam.Width as u32, tam.Height as u32) { erro("reserva", &e); }
+          d.soltar();
+          usUltimo = qpcUs(); temImagem = true; ultimaImagem = std::time::Instant::now(); chegou = true; falhasReserva = 0;
+        }
+        Quadro::Nenhum => {}
+        Quadro::Perdida => {
+          // troca de resolução, tela de senha do Windows, jogo trocando de modo: refaz; três seguidas sem dar, volta para a captura normal
+          let s = d.saida().clone(); let h16 = hdr.is_some();
+          reserva = None;
+          match Duplicacao::nova(&dev, &s, h16) {
+            Ok(n) => { reserva = Some(n); falhasReserva = 0; }
+            Err(_) => { falhasReserva += 1; if falhasReserva < 3 { reserva = Duplicacao::nova(&dev, &s, h16).ok(); } }
+          }
+          if reserva.is_none() { linha("FONTE reserva parou: volta a captura normal"); ultimaTentativa = Some(std::time::Instant::now()); ultimaCaptura = std::time::Instant::now(); pretoDesde = None; }
+        }
+      }
+    } else if let Some(f) = novo {
       let cs = f.ContentSize()?;
       if cs.Width != tam.Width || cs.Height != tam.Height {
-        // a janela mudou de tamanho: refaz a imagem e os canais no tamanho novo (o próximo quadro já vem certo)
-        tam = SizeInt32 { Width: cs.Width.max(2), Height: cs.Height.max(2) };
-        pool.Recreate(&d3d, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, tam)?;
-        copia = textura(&dev, tam.Width as u32, tam.Height as u32, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)?;
-        cw = par(tam.Width).min(tam.Width as u32); ch = par(tam.Height).min(tam.Height as u32);
-        linha(&format!("FONTE {} {}", tam.Width, tam.Height));
-        for id in 0..CANAIS { if let Some(c) = canais[id].take() { pedidos[id] = Some((c.alt, c.fps, c.kbps)); } }
+        novoTamanho!(cs.Width, cs.Height);
+        pool.Recreate(&d3d, fmt, 2, tam)?;
         continue;
       }
       let sup = f.Surface()?;
       let tex: ID3D11Texture2D = sup.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-      ctx.CopyResource(&copia, &tex);
+      let fp16 = hdr.is_some();
+      porNaCopia(&dev, &ctx, &mut hdr, &tex, fp16, &copia, tam.Width as u32, tam.Height as u32)?;
       usUltimo = (f.SystemRelativeTime().map(|t| t.duration).unwrap_or(0) / 10) as u64; // (relógio do Windows, em µs: o mesmo para todos os canais)
-      temImagem = true; ultimaImagem = std::time::Instant::now();
-    } else if temImagem && ultimaImagem.elapsed().as_millis() >= 1000 {
-      // a tela parada não manda imagem nova: repete a última uma vez por segundo (quem entra no meio recebe imagem; a conexão não acha que caiu)
-      usUltimo += 1_000_000; ultimaImagem = std::time::Instant::now();
-    } else { continue; }
+      temImagem = true; ultimaImagem = std::time::Instant::now(); ultimaCaptura = ultimaImagem; chegou = true; tentativas = 0;
+    }
+    // (1.0.26) a captura normal está preta ou parada (ou nunca mandou nada)? Confere a duplicação da tela: depois de 15 s, e cada vez
+    // mais espaçado (30 s, 60 s) enquanto não adiantar: numa tela parada de verdade a conferência não fica se repetindo
+    if podeReserva && reserva.is_none() {
+      if chegou && ultimaAmostra.elapsed().as_millis() >= 1000 {
+        if let Some(a) = amostra.as_mut() {
+          match a.ler(&ctx, false) { Some(true) => { pretoDesde.get_or_insert_with(std::time::Instant::now); } Some(false) => pretoDesde = None, None => {} }
+          a.copiar(&ctx, &copia, tam.Width as u32, tam.Height as u32);
+        }
+        ultimaAmostra = std::time::Instant::now();
+      }
+      let preto = pretoDesde.map(|t| t.elapsed().as_secs() >= 3).unwrap_or(false);
+      let parado = temImagem && ultimaCaptura.elapsed().as_secs() >= 3;
+      let nada = !temImagem && inicio.elapsed().as_secs() >= 3;
+      if (preto || parado || nada) && ultimaTentativa.map(|t| t.elapsed().as_secs() >= 15u64 << tentativas.min(2)).unwrap_or(true) {
+        ultimaTentativa = Some(std::time::Instant::now()); tentativas += 1;
+        if let Some(s) = saida.as_ref() {
+          if let Some((d, img)) = testarReserva(&dev, &ctx, s, &mut hdr, parado && !preto) {
+            linha(&format!("FONTE reserva (duplicacao da tela; a captura normal estava {})", if preto { "preta" } else if nada { "sem imagem" } else { "parada" }));
+            if d.w != tam.Width as u32 || d.h != tam.Height as u32 { novoTamanho!(d.w, d.h); }
+            ctx.CopyResource(&copia, &img);
+            usUltimo = qpcUs(); temImagem = true; ultimaImagem = std::time::Instant::now(); chegou = true;
+            reserva = Some(d); pretoDesde = None;
+          }
+        }
+      }
+    }
+    if !chegou {
+      if temImagem && ultimaImagem.elapsed().as_millis() >= 1000 {
+        // a tela parada não manda imagem nova: repete a última uma vez por segundo (quem entra no meio recebe imagem; a conexão não acha que caiu)
+        usUltimo += 1_000_000; ultimaImagem = std::time::Instant::now();
+      } else { continue; }
+    }
     if !temImagem { continue; }
     // canais pedidos: abrem com o tamanho da imagem que já chegou
     for id in 0..CANAIS {

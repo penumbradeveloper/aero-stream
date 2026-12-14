@@ -9,11 +9,11 @@
 let sessao = null, porta = null, avisouPrimeiro = false;
 const mandar = (m) => process.parentPort.postMessage(m);
 
-// um pacote "AK": "AK" | flags (bit 0 = quadro inteiro, bits 4-7 = canal) | tamanho (u32) | captura em µs (u64) | H.264
+// um pacote "AK": "AK" | flags (bit 0 = quadro inteiro, bits 1-2 = camada (1.0.26), bits 4-7 = canal) | tamanho (u32) | captura em µs (u64) | H.264
 function aoPacote(b) {
   if (!avisouPrimeiro) { avisouPrimeiro = true; mandar({ primeiro: true }); }
   if (!porta) { mandar({ pacote: b }); return; }
-  porta.postMessage({ c: (b[2] & 1) === 1, k: b[2] >> 4, u: Number(b.readBigUInt64LE(7)), d: b.subarray(15) });
+  porta.postMessage({ c: (b[2] & 1) === 1, k: b[2] >> 4, l: (b[2] >> 1) & 3, u: Number(b.readBigUInt64LE(7)), d: b.subarray(15) });
 }
 
 process.parentPort.on('message', (e) => {

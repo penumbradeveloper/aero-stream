@@ -8,6 +8,10 @@ use napi_derive::napi;
 use std::sync::Mutex;
 #[cfg(windows)]
 mod win;
+#[cfg(windows)]
+mod win_fonte; // (1.0.26) HDR, reserva pela duplicação da tela e a amostra de "está preto?"
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+mod camadas; // (1.0.26) as camadas de quadros do codificador do Windows (código comum: testado no Linux)
 
 type Fn<T> = ThreadsafeFunction<T, (), T, Status, false>;
 

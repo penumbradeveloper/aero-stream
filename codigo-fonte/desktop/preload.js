@@ -20,7 +20,7 @@ ipcRenderer.on('audio-pcm', (_e, dados) => {
 });
 
 // (0.7.4) captura direta da placa (modo jogo no Linux): os quadros codificados chegam do processo principal
-const ouvKms = new Set(), fimKms = new Set();
+const ouvKms = new Set(), fimKms = new Set(), avisoKms = new Set();
 ipcRenderer.on('kms-quadro', (_e, q) => { for (const cb of ouvKms) { try { cb(q); } catch (e) { /* ok */ } } });
 // (Aero Core em Rust) com o módulo, os quadros chegam por uma porta direto do processo auxiliar (sem passar pelo processo principal)
 let portaKms = null;
@@ -31,6 +31,7 @@ ipcRenderer.on('kms-porta', (e) => {
   portaKms.start();
 });
 ipcRenderer.on('kms-fim', (_e, m) => { for (const cb of fimKms) { try { cb(String(m || '')); } catch (e) { /* ok */ } } });
+ipcRenderer.on('kms-aviso', (_e, a) => { const x = { minimizada: !!(a && a.minimizada) }; for (const cb of avisoKms) { try { cb(x); } catch (e) { /* ok */ } } });
 if (typeof window !== 'undefined') window.addEventListener('unload', () => ipcRenderer.send('kms-cmd', 'parar')); // a interface recarregou: a captura não fica rodando sozinha
 
 contextBridge.exposeInMainWorld('aero', {
@@ -45,6 +46,7 @@ contextBridge.exposeInMainWorld('aero', {
   aoEscDoJogo: (cb) => { ipcRenderer.on('esc-do-jogo', (_e, baixo) => cb(!!baixo)); },
   cofreLocal: { fechar: (t) => ipcRenderer.sendSync('cofre-local', 'f', String(t)), abrir: (t) => ipcRenderer.sendSync('cofre-local', 'a', String(t)) },
   info: () => chamar('info'),
+  porta: { abrir: (p, ip) => chamar('porta-abrir', Number(p) | 0, String(ip || '')), fechar: (p) => chamar('porta-fechar', Number(p) | 0) }, // (1.0.26) porta da chamada no roteador
   ocioso: () => chamar('ocioso'),
   abrirSteam: (id) => chamar('abrir-steam', String(id)), // (1.0.3) o cartão da Steam abre o jogo no app da Steam instalado
   jogarRoblox: (id) => chamar('jogar-roblox', String(id)), // (1.0.3) o Jogar do cartão do Roblox abre o app instalado (o Sober no Linux)
@@ -120,6 +122,7 @@ contextBridge.exposeInMainWorld('aero', {
     fecharCanal: (c) => ipcRenderer.send('kms-cmd', 'fechar', c),
     aoQuadro: (cb) => { ouvKms.add(cb); return () => ouvKms.delete(cb); },
     aoFim: (cb) => { fimKms.add(cb); return () => fimKms.delete(cb); },
+    aoAviso: (cb) => { avisoKms.add(cb); return () => avisoKms.delete(cb); }, // (1.0.26) { minimizada } da janela transmitida
   },
   discord: {
     presenca: (dados) => chamar('discord-presenca', dados),

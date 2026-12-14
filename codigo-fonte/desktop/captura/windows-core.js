@@ -16,7 +16,7 @@ const AUXILIAR = path.join(__dirname, 'core-auxiliar.js');
 
 function criarCoreWindows({ reserva, log = () => {}, tela = () => ({}), modulo = MODULO, forkAux = (s, a, o) => require('electron').utilityProcess.fork(s, a, o), aoProcesso = () => {}, plataforma = process.platform } = {}) {
   let moduloOk; // undefined = ainda não testou
-  let aux = null, pelaModulo = false, aoFimF = null, falhas = 0;
+  let aux = null, pelaModulo = false, aoFimF = null, falhas = 0, aoAvisoF = null; // (1.0.26) aoAvisoF: a janela minimizou/voltou
   const abrirAux = () => forkAux(AUXILIAR, [], { serviceName: 'Aero Core', stdio: 'ignore' });
 
   // carrega o módulo uma vez num auxiliar de teste (se o carregar derrubar o processo, cai só o de teste)
@@ -46,10 +46,11 @@ function criarCoreWindows({ reserva, log = () => {}, tela = () => ({}), modulo =
 
   const cmd = (l) => { if (aux && pelaModulo) { try { aux.postMessage({ cmd: l }); } catch (e) { /* o auxiliar já saiu */ } } };
 
-  function iniciarModulo({ fps, altura, kbps }, aoQuadro) {
+  function iniciarModulo({ fps, altura, kbps, janela }, aoQuadro) {
     return new Promise((resolve) => {
       const t0 = tela(), args = ['--fps', String(fps), '--altura', String(altura), '--kbps', String(kbps)];
-      if (t0.ponto && Number.isFinite(t0.ponto.x) && Number.isFinite(t0.ponto.y)) args.push('--monitor', Math.round(t0.ponto.x) + ',' + Math.round(t0.ponto.y));
+      if (janela) args.push('--janela', String(janela)); // (1.0.26) uma janela (HWND), pelo Windows.Graphics.Capture
+      else if (t0.ponto && Number.isFinite(t0.ponto.x) && Number.isFinite(t0.ponto.y)) args.push('--monitor', Math.round(t0.ponto.x) + ',' + Math.round(t0.ponto.y));
       let a; try { a = abrirAux(); } catch (e) { return resolve({ ok: false, erro: e.message }); }
       aux = a; pelaModulo = true; aoProcesso();
       let respondeu = false, info = null, ultimoErro = '';
@@ -61,12 +62,13 @@ function criarCoreWindows({ reserva, log = () => {}, tela = () => ({}), modulo =
           const b = Buffer.from(m.pacote.buffer || m.pacote, m.pacote.byteOffset || 0, m.pacote.byteLength);
           if (b.length < 15 || b[0] !== 0x41 || b[1] !== 0x4b) return;
           if (!respondeu && info) fim({ ok: true, ...info, modulo: true });
-          aoQuadro({ chave: (b[2] & 1) === 1, canal: b[2] >> 4, us: Number(b.readBigUInt64LE(7)), dados: b.subarray(15) });
+          aoQuadro({ chave: (b[2] & 1) === 1, canal: b[2] >> 4, camada: (b[2] >> 1) & 3, us: Number(b.readBigUInt64LE(7)), dados: b.subarray(15) });
         } else if (typeof m.linha === 'string') {
           const l = m.linha.trim();
           if (l.startsWith('PRONTO ')) { const [, w, h, f] = l.split(' ').map(Number); info = { larg: w, alt: h, fps: f }; log('aero-core: ' + w + 'x' + h + ' ' + f + ' fps'); }
           else if (l.startsWith('ERRO ')) { ultimoErro = l.slice(5); log('aero-core: ' + ultimoErro); }
-          else if (l.startsWith('CODIFICADOR ') || l.startsWith('FONTE ') || l.startsWith('CANAL ')) log('aero-core: ' + l.toLowerCase());
+          else if (l.startsWith('JANELA ')) { const min = l === 'JANELA minimizada'; log('aero-core: janela ' + (min ? 'minimizada' : 'de volta')); if (aoAvisoF) { try { aoAvisoF({ minimizada: min }); } catch (e) { /* ok */ } } }
+          else if (l.startsWith('CODIFICADOR ') || l.startsWith('FONTE ') || l.startsWith('CANAL ') || l.startsWith('CAMADAS ')) log('aero-core: ' + l.toLowerCase());
           else if (l && !l.startsWith('TAXA') && !l.startsWith('TIPO')) log('aero-core: ' + l.slice(0, 200));
         } else if (m.fim !== undefined) {
           if (aux !== a) return;
@@ -93,18 +95,21 @@ function criarCoreWindows({ reserva, log = () => {}, tela = () => ({}), modulo =
 
   async function iniciar(o = {}, aoQuadro, aoFim) {
     parar();
+    const janela = /^\d+$/.test(String(o.janela || '')) ? String(o.janela) : null;
+    if (o.janela && !janela) return { ok: false, erro: 'janela inválida' }; // nunca cair na tela inteira (mostraria o que a pessoa não escolheu)
     if (await usarModulo()) {
-      aoFimF = aoFim;
-      const r = await iniciarModulo({ fps: o.fps || 60, altura: o.altura || 1080, kbps: o.kbps || 4000 }, aoQuadro);
+      aoFimF = aoFim; aoAvisoF = typeof o.aoAviso === 'function' ? o.aoAviso : null;
+      const r = await iniciarModulo({ fps: o.fps || 60, altura: o.altura || 1080, kbps: o.kbps || 4000, janela }, aoQuadro);
       if (r.ok) { falhas = 0; return r; }
       falhas++; aoFimF = null; pararModulo();
       log('aero-core: não abriu (' + r.erro + '); usa a captura de antes');
     }
+    if (janela) return { ok: false, erro: 'janela só pelo módulo' }; // a captura de antes só lê a tela inteira: a interface usa a captura normal
     const e = await reserva.estado(true);
     if (!e.pronto) return { ok: false, erro: 'não instalada' };
     return reserva.iniciar(o, aoQuadro, aoFim);
   }
-  function parar() { aoFimF = null; pararModulo(); reserva.parar(); }
+  function parar() { aoFimF = null; aoAvisoF = null; pararModulo(); reserva.parar(); }
 
   const canalOk = (c) => Number.isInteger(c) && c >= 0 && c < 8;
   const lim = (v, a, b, pad) => { v = Math.round(Number(v)); return Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : pad; };

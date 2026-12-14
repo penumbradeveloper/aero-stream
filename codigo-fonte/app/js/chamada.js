@@ -33,9 +33,31 @@
   // (1.0.3) com a conexão do servidor caída (ela se refaz de tempos em tempos, e numa chamada longa isso sempre acontece) o sinal era jogado
   // fora calado: se era a oferta de mostrar a tela, a chamada ficava esperando uma resposta que nunca vinha (tela preta, e tudo o que mudava
   // depois esperava junto). Agora espera a conexão voltar e sai na ordem
+  // (1.0.26) IP ESCONDIDO: a negociação (sdp) e os caminhos (c) levam os endereços de quem manda. Para quem também cifra (cx, vem no estado),
+  // saem cifrados de ponta a ponta (cripto.js, cifrarPara): o servidor repassa um pacote fechado ("sx" no lugar do sdp, "cc" no lugar do c).
+  // Tudo passa por uma fila só, para nada sair fora de ordem (a oferta antes dos caminhos dela)
+  let filaCifra = Promise.resolve(), cifrando = 0;
   const sinal = (para, paraDev, dados) => {
     if (!ch) return;
-    const m = { tipo: 'cham-sinal', cid: ch.cid, id: ch.id, para, paraDev: paraDev || undefined, dados: { ...dados, s: ch.sessao } };
+    const meu = ch;
+    const sens = para !== '*' && (dados.sdp != null || dados.c != null);
+    const par = sens ? [...ch.pares.values()].find((p) => p.codigo === para && (!paraDev || p.dev === paraDev)) : null;
+    const cifrar = !!(par && par.cx && !par.semCifra && A.cripto && A.cripto.cifrarPara);
+    if (!cifrar && !cifrando) { mandarSinal(para, paraDev, dados, dados.sdp, meu); return; } // nada esperando na fila: sai na hora, como antes
+    cifrando++;
+    filaCifra = filaCifra.then(async () => {
+      let d = dados;
+      if (cifrar) {
+        const env = await A.cripto.cifrarPara(para, dados.sdp != null ? dados.sdp : JSON.stringify(dados.c));
+        if (env) { d = { ...dados }; if (dados.sdp != null) { delete d.sdp; d.sx = env; } else { delete d.c; d.cc = env; } }
+      }
+      mandarSinal(para, paraDev, d, dados.sdp, meu); // (a chamada pode ter acabado enquanto cifrava: o "sair" sai mesmo assim)
+    }).catch((e) => A.log.aviso('chamada: sinal', e)).finally(() => { cifrando--; });
+  };
+  const mandarSinal = (para, paraDev, dados, sdp, de) => {
+    const m = { tipo: 'cham-sinal', cid: de.cid, id: de.id, para, paraDev: paraDev || undefined, dados: { ...dados, s: de.sessao } };
+    if (ch !== de) { if (H.ws && H.ws.readyState === 1) H.enviar(m); return; } // a chamada acabou: só o que já estava saindo (o "sair")
+    if (sdp && sdp.length > 100000) A.log.aviso('chamada: negociação grande demais (' + sdp.length + ' bytes)'); // (1.0.26) o servidor repassa até 128 KB
     if (H.ws && H.ws.readyState === 1 && !(ch.filaSinal && ch.filaSinal.length)) { H.enviar(m); return; }
     (ch.filaSinal = ch.filaSinal || []).push({ m, em: Date.now() });
     if (ch.filaSinal.length > 300) ch.filaSinal.splice(0, ch.filaSinal.length - 300);
@@ -68,7 +90,7 @@
   const ajCam = () => ajOk(A.cfg.v.camAjuste);
   // (1.0.3) o seu anel de fala e a moldura da câmera vão junto (poucos bytes, e só quando o estado é mandado): trocar no perfil muda na hora
   const meuEx = () => { const eu = A.api && A.api.eu; if (!A.extras || !eu) return undefined; const e = A.extras.extrasDe(eu.codigo); return e.an || e.mc ? { an: e.an, mc: e.mc } : 0; };
-  const meuEstado = () => ({ ex: meuEx(), aj: ajCam(), mudo: ch.mudo, surdo: S().volume <= 0 ? 1 : undefined, cam: !!viva(ch.cam), tela: !!ch.tela, cel: !!A.plat.celular, modo: ch.modoTela, cor: corOk((A.cfg.v.entrada || {}).cor), ms: ch.meuMs || undefined, msDc: 1, vendo: ch.tela ? quemVeMinha() : undefined }); // (1.0.0) msDc: o ms vai direto entre as pessoas (canal da chamada), sem passar pelo servidor
+  const meuEstado = () => ({ cx: A.cripto && A.cripto.pronto && A.cripto.cifrarPara ? 1 : undefined, ex: meuEx(), aj: ajCam(), mudo: ch.mudo, surdo: S().volume <= 0 ? 1 : undefined, cam: !!viva(ch.cam), tela: !!ch.tela, cel: !!A.plat.celular, modo: ch.modoTela, cor: corOk((A.cfg.v.entrada || {}).cor), ms: ch.meuMs || undefined, msDc: 1, vendo: ch.tela ? quemVeMinha() : undefined }); // (1.0.0) msDc: o ms vai direto entre as pessoas (canal da chamada), sem passar pelo servidor
   // (1.0.25) quem está vendo a minha tela agora (cada um avisa; veja sala.js "v"). Vai junto no estado para todos verem o indicador
   const quemVeMinha = () => [...ch.pares.values()].filter((p) => p.pj && p.pj.vendo === true).map((p) => p.codigo);
   const corOk = (c) => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '');
@@ -359,6 +381,12 @@
     // (0.6.9) a chamada é UMA por conta (por aparelho): sinal da própria conta é de uma cópia velha deste app (reiniciou e a antiga ainda não
     // tinha fechado) e não vira ninguém na tela. Era o "eu aparecendo duas vezes" depois de reiniciar o app e voltar para a chamada
     if (eu() && e.de === eu().codigo) return;
+    // (1.0.26) sinal cifrado de ponta a ponta: abre aqui. Não abriu (chave trocada, conta trancada neste aparelho): pede para mandar sem cifra
+    if (d.sx != null || d.cc != null) {
+      const t = A.cripto && A.cripto.abrirDe ? await A.cripto.abrirDe(e.de, d.sx != null ? d.sx : d.cc) : null;
+      if (t == null) { A.log.aviso('chamada: não abriu o sinal cifrado de', e.de, '- pedindo sem cifra'); sinal(e.de, e.deDev, { t: 'semCifra' }); return; }
+      if (d.sx != null) d.sdp = t; else { try { d.c = JSON.parse(t); } catch (_) { return; } }
+    }
     const chave = e.de + '/' + e.deDev;
     let par = ch.pares.get(chave);
     if (par && par.caiuDesde && !par.sinalAposQueda) par.sinalAposQueda = Date.now(); // (1.0.8) o sinal dele voltou: dá um tempo para o caminho refeito pegar
@@ -382,6 +410,10 @@
       if (par) { removerPar(par, { semSom: true }); par = null; }
       par = criarPar(e, d); await ofertar(par);
     } else if (d.t === 'oferta') {
+      if (par && d.pc && par.remotoPc) {
+        if (d.pc < par.remotoPc) return; // de uma conexão que o outro lado já jogou fora
+        if (d.pc > par.remotoPc && par.pc.remoteDescription) { removerPar(par, { semSom: true }); par = criarPar(e, d); } // o outro lado refez a conexão: a daqui também
+      }
       // as duas pontas mandaram oferta ao mesmo tempo: a de chave menor cede (joga a dela fora e responde a outra)
       if (par && par.pc.signalingState === 'have-local-offer') {
         if ((eu().codigo + '/' + H.dev) > par.chave) return;
@@ -396,20 +428,24 @@
         }
       }
       if (!par) par = criarPar(e, d);
+      if (d.pc) par.remotoPc = d.pc;
       lerEstado(par, d);
       await par.pc.setRemoteDescription({ type: 'offer', sdp: somDaTela(d.sdp) });
       ligarTrilhas(par);
-      await par.pc.setLocalDescription(await par.pc.createAnswer());
-      sinal(e.de, e.deDev, { t: 'resposta', sdp: par.pc.localDescription.sdp });
+      A.codec.enxugarPc(par.pc); await par.pc.setLocalDescription(await par.pc.createAnswer());
+      sinal(e.de, e.deDev, { t: 'resposta', sdp: par.pc.localDescription.sdp, pc: par.pcId, para: d.pc || 0 });
       await soltarIce(par);
       if (par.refazerOferta) { par.refazerOferta = false; renegociar(par); }
     } else if (d.t === 'resposta' && par) {
       if (par.pc.signalingState !== 'have-local-offer') return; // (1.0.2) resposta de uma oferta que já foi desfeita (as duas cruzaram)
+      if (d.para && d.para !== par.pcId) return; // (1.0.26) resposta a uma conexão daqui que já foi jogada fora
+      if (d.pc) par.remotoPc = d.pc;
       await par.pc.setRemoteDescription({ type: 'answer', sdp: somDaTela(d.sdp) });
       clearTimeout(par.ofertaT); par.ofertaSemResposta = 0;
       await soltarIce(par);
       if (par.refazerOferta) { par.refazerOferta = false; renegociar(par); }
     } else if (d.t === 'ice' && par) {
+      if (d.pc && par.remotoPc && d.pc < par.remotoPc) return; // (1.0.26) caminho de uma conexão velha do lado de lá
       if (par.pc.remoteDescription) await par.pc.addIceCandidate(d.c).catch(() => {}); else par.ice.push(d.c);
     } else if (d.t === 'sair' && par) {
       // como no Discord: quem saiu sai; a chamada continua para quem ficou (ela só acaba quando o último sair). Sozinho por 10 min: sai.
@@ -422,6 +458,8 @@
       // (1.0.8) a conexão daqui já fechou (o navegador a matou sem avisar): não há caminho para refazer, então pede uma conexão nova
       if (par.pc.signalingState === 'closed' || par.pc.connectionState === 'closed') { refazerPar(par); return; }
       if (par.pc.connectionState !== 'connected' && par.pc.signalingState === 'stable') await ofertar(par, true);
+    } else if (d.t === 'semCifra' && par) { // o outro lado não abriu o que mandei cifrado: daqui em diante vai como antes, e o caminho é refeito
+      if (!par.semCifra) { par.semCifra = true; A.log.aviso('chamada: sinais sem cifra com', par.codigo); refazerRota(par, true); }
     } else if (d.t === 'direta' && par) { if (d.ok) viraDireta(par); else aceitarDireta(par); } // (1.0.19) o outro lado puxou a volta para a direta
     else if (d.t === 'estado' && par) { lerEstado(par, d); pintarTudo(); }
     else if (d.t === 'ms' && par) msDoPar(par, d.v);
@@ -435,6 +473,7 @@
   const nivelMs = (v) => (!v ? '' : v < 90 ? 'bom' : v < 200 ? 'medio' : 'ruim');
   const pintarMsPar = (par) => { const e = par.tile && par.tile.querySelector('.cham-tile-ms'); if (!e) return; const t = par.ms ? par.ms + ' ms' : ''; if (e.textContent !== t) e.textContent = t; e.dataset.nivel = nivelMs(par.ms); e.title = par.ms ? T('Conexão de ', 'Connection of ') + nomeDe(par.codigo) + ': ' + par.ms + ' ms' : ''; };
   const lerEstado = (par, d) => {
+    if (d.cx !== undefined) par.cx = !!d.cx;
     if (d.ex !== undefined && A.extras && A.extras.extraVivo) { const k = JSON.stringify(d.ex); if (k !== par.exK) { par.exK = k; A.extras.extraVivo(par.codigo, d.ex || {}); remarcar(par.codigo); } } // quem ainda não manda (1.0.2) fica com o do perfil
     if (d.ms !== undefined) msDoPar(par, d.ms);
     if (d.msDc) par.msDc = true;
@@ -467,6 +506,11 @@
   // no modo jogo no Linux), a taxa, o tamanho por internet e por PC e o codificador por pessoa são o mesmo código, e não uma cópia
   // (0.7.10) nos dois modos: a tela normal da chamada tinha conta própria (1080p30, 540p com pouca taxa) e não sabia se o PC de quem assiste dava conta
   const minhaTela = () => !!(ch && ch.tela), minhaTelaJogo = () => minhaTela() && ch.modoTela === 'jogo';
+  // (1.0.26) a janela que eu transmito minimizou (Windows, kms.js): avisa quem está na chamada, repetindo a cada 4 s enquanto durar (quem
+  // assiste apaga sozinho em 10 s se parar de chegar)
+  let tMin = null;
+  const avisarMin = () => { if (!ch || !minhaTela()) return; const txt = JSON.stringify({ t: 'telaMin', v: !!(A.kms && A.kms.minimizada) }); for (const par of ch.pares.values()) enviarCtl(par.chave, txt); };
+  A.evt.on('kms:minimizada', (v) => { clearInterval(tMin); tMin = null; avisarMin(); if (v) tMin = setInterval(() => { if (!(A.kms && A.kms.minimizada) || !ch) { clearInterval(tMin); tMin = null; } else avisarMin(); }, 4000); });
   function acertarJogo(par) {
     const quer = minhaTela() || par.tela;
     if (quer && !par.pj) {
@@ -511,6 +555,7 @@
 
   // As trilhas de cada conexão, sempre nesta ordem: áudio = [voz, som da tela]; vídeo = [câmera, tela].
   // Tudo existe desde o começo (vazio quando desligado): ligar câmera ou tela no meio da chamada não precisa renegociar.
+  const ordemVideo = (pc, tr) => pc.getTransceivers().filter((x) => x.receiver.track && x.receiver.track.kind === 'video').indexOf(tr);
   const papelDe = (pc, tr) => { const k = tr.receiver.track.kind; const i = pc.getTransceivers().filter((x) => x.receiver.track && x.receiver.track.kind === k).indexOf(tr); return k === 'audio' ? (i === 0 ? 'voz' : 'somTela') : (i === 0 ? 'cam' : 'tela'); };
 
   // (0.6.0) sozinho na chamada por 3 minutos: sai sozinho (vale para quem ficou sozinho, não derruba ninguém)
@@ -554,6 +599,9 @@
   // imagem ficava borrada e pequena. Só nas seções de TELA (a 1ª seção de vídeo é a câmera, que tem teto próprio) e só a taxa de partida:
   // se a internet não aguentar, o controle de congestionamento desce sozinho
   const TELA_INICIO_KBPS = 6000;
+  // (1.0.26) e com PISO, como na sala (metade da partida): a partida só vale quando a conexão nasce. Quem liga a tela no meio da chamada (a
+  // conexão já estava só com a voz e a estimativa tinha caído) começava em ~0,3 Mb/s e a imagem levava ~3 s para chegar a 60 quadros/s
+  const TELA_PISO_KBPS = 3000;
   const telaComecaNitida = (sdp) => {
     const secs = String(sdp || '').split(/\r?\n(?=m=)/); let nVideo = 0;
     return secs.map((sec) => {
@@ -562,10 +610,10 @@
       const linhas = sec.split(/\r?\n/), saida = [];
       for (const l of linhas) {
         const f = /^a=fmtp:(\d+) /.exec(l);
-        if (f && pts.has(f[1]) && !/x-google-start-bitrate/.test(l)) { saida.push(l + ';x-google-start-bitrate=' + TELA_INICIO_KBPS); continue; }
+        if (f && pts.has(f[1]) && !/x-google-start-bitrate/.test(l)) { saida.push(l + ';x-google-start-bitrate=' + TELA_INICIO_KBPS + (/x-google-min-bitrate/.test(l) ? '' : ';x-google-min-bitrate=' + TELA_PISO_KBPS)); continue; }
         saida.push(l);
         const r = /^a=rtpmap:(\d+) /.exec(l);
-        if (r && pts.has(r[1]) && !linhas.some((x) => x.startsWith('a=fmtp:' + r[1] + ' '))) saida.push('a=fmtp:' + r[1] + ' x-google-start-bitrate=' + TELA_INICIO_KBPS);
+        if (r && pts.has(r[1]) && !linhas.some((x) => x.startsWith('a=fmtp:' + r[1] + ' '))) saida.push('a=fmtp:' + r[1] + ' x-google-start-bitrate=' + TELA_INICIO_KBPS + ';x-google-min-bitrate=' + TELA_PISO_KBPS);
       }
       return saida.join('\r\n');
     }).join('\r\n');
@@ -577,14 +625,39 @@
   // próprio ICE usa ele sozinho. Só vai direto para o TURN quem já falhou com essa pessoa nesta chamada (refazerPar).
   // (Na conexão direta, quem está na chamada com você consegue ver o seu IP, como em qualquer chamada P2P.)
   const usarRelay = (codigo) => !!(API.turn && ch && ch.relayPara && ch.relayPara.has(codigo));
+  // (1.0.26) cada conexão tem um número (sempre maior que o da anterior), que vai junto com as ofertas, respostas e caminhos (ICE). Quando uma
+  // pessoa volta de uma queda, a conexão com ela é refeita do zero dos dois lados, mas o que a conexão VELHA tinha mandado (um "refazer o
+  // caminho" que saiu antes) ainda chegava depois e se misturava com a nova: "the order of m-lines doesn't match" e a pessoa ficava sem a
+  // tela de quem transmite. Agora o que é da conexão velha é ignorado, e uma oferta de uma conexão mais nova do lado de lá refaz a daqui.
+  // Quem tem uma versão antiga não manda o número: tudo segue como antes
+  let ultPcId = 0; const novoPcId = () => (ultPcId = Math.max(ultPcId + 1, Date.now()));
+  // (1.0.26, transmissão nova, passo 5) PORTA NO ROTEADOR (só no app do PC): a porta UDP que esta conexão já usa (o caminho "host" da rede de
+  // casa) é aberta no roteador (UPnP/NAT-PMP/PCP, porta-roteador.js) e o endereço de fora vai como mais um caminho, cifrado como os outros.
+  // Em casas com o NAT "difícil" a outra pessoa chega direto, sem o servidor de reserva. Uma por conexão; refeito o caminho com outra porta,
+  // a velha fecha; a pessoa saiu, fecha
+  function portaNoRoteador(par, c) {
+    const P = window.aero && window.aero.porta;
+    if (!P || c.type !== 'host' || c.protocol !== 'udp' || (c.component && c.component !== 'rtp') || !/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(c.address || '') || par.portaPedida === c.port) return;
+    const velha = par.portaAberta; par.portaPedida = c.port; par.portaAberta = 0;
+    if (velha) P.fechar(velha).catch(() => {});
+    const porta = c.port, local = c.address, j = c.toJSON();
+    P.abrir(porta, local).then((r) => {
+      if (!r || !r.ok) return;
+      if (!ch || ch.pares.get(par.chave) !== par || par.pc.signalingState === 'closed' || par.portaPedida !== porta) { P.fechar(porta).catch(() => {}); return; }
+      par.portaAberta = porta;
+      const cand = 'candidate:' + (1e8 + Math.floor(Math.random() * 9e8)) + ' 1 udp 1677729535 ' + r.ip + ' ' + r.porta + ' typ srflx raddr ' + local + ' rport ' + porta + ' generation 0' + (j.usernameFragment ? ' ufrag ' + j.usernameFragment : '');
+      sinal(par.codigo, par.dev, { t: 'ice', c: { candidate: cand, sdpMid: j.sdpMid, sdpMLineIndex: j.sdpMLineIndex, usernameFragment: j.usernameFragment }, pc: par.pcId });
+    }).catch(() => {});
+  }
   function criarPar(e, d) {
     // (0.6.0) UMA conexão por pessoa: se ela saiu e voltou (e o aviso de saída se perdeu), a conexão antiga sai e fica só a nova
     for (const p of [...ch.pares.values()]) if (p.codigo === e.de && p.chave !== e.de + '/' + e.deDev) removerPar(p, { semSom: true });
     const relay = usarRelay(e.de);
     const pc = new RTCPeerConnection({ iceServers: ch.ice, bundlePolicy: 'max-bundle', iceTransportPolicy: relay ? 'relay' : 'all' });
-    const par = { relay, chave: e.de + '/' + e.deDev, codigo: e.de, dev: e.deDev, sessao: d.s || '', cel: !!d.cel, mbps: 0, limpo: 0, pc, ice: [], mudo: !!d.mudo, cam: !!d.cam, tela: !!d.tela, telaDesde: d.tela ? Date.now() : 0, tr: {}, midia: {}, tile: null, nivel: 0, rtt: 0 };
+    const par = { relay, chave: e.de + '/' + e.deDev, codigo: e.de, dev: e.deDev, sessao: d.s || '', cel: !!d.cel, mbps: 0, limpo: 0, pc, ice: [], mudo: !!d.mudo, cam: !!d.cam, tela: !!d.tela, telaDesde: d.tela ? Date.now() : 0, tr: {}, midia: {}, tile: null, nivel: 0, rtt: 0, cx: !!d.cx };
+    if (par.cx && A.cripto && A.cripto.prepararPara) A.cripto.prepararPara([e.de]); // (1.0.26) a chave dele já fica pronta para a 1ª oferta
     par.modo = d.modo === 'jogo' ? 'jogo' : 'tela'; par.cor = corOk(d.cor);
-    ch.pares.set(par.chave, par); par.criado = Date.now();
+    ch.pares.set(par.chave, par); par.criado = Date.now(); par.pcId = novoPcId();
     // (0.6.9) quem não conectou em 25 s sai da lista (antes só saía quem caiu DEPOIS de conectar; quem nunca conectou ficava na tela para sempre)
     // (1.0.19) a conexão DIRETA não pegou em 7 s (rede que não deixa: CGNAT, firewall, Wi-Fi de condomínio): refaz pelo retransmissor (TURN),
     // nos dois lados. Na 1.0.17/1.0.18 a pessoa só saía da tela aos 25 s e ninguém tentava de novo: era o "meus amigos não aparecem na call"
@@ -594,7 +667,7 @@
       if (semRelay) { A.log.aviso('chamada: a conexão direta com', par.codigo, 'não pegou: indo pelo retransmissor'); refazerPar(par); return; }
       removerPar(par); vigiarSozinho();
     }, semRelay ? 7000 : 25000);
-    pc.onicecandidate = (ev) => { if (ev.candidate) sinal(par.codigo, par.dev, { t: 'ice', c: ev.candidate.toJSON() }); };
+    pc.onicecandidate = (ev) => { if (ev.candidate) { sinal(par.codigo, par.dev, { t: 'ice', c: ev.candidate.toJSON(), pc: par.pcId }); portaNoRoteador(par, ev.candidate); } };
     pc.ontrack = (ev) => {
       const papel = papelDe(pc, ev.transceiver);
       const st = new MediaStream([ev.track]);
@@ -602,8 +675,15 @@
       // (0.7.8) a volta é sempre para a trilha de sempre: guardar "a anterior" podia devolver uma já encerrada (trocar de modo com a tela ligada
       // emenda um envio no outro), e a trilha de sempre não pode cobrir a da captura direta (nos dois casos, tela preta)
       if (papel === 'voz') par.rxVoz = ev.receiver; // (1.0.3) o nível que chega no próprio áudio (bolinha verde de quem fala)
-      if (papel === 'tela' && par.tr.tela && ev.transceiver === par.tr.tela) par.telaBase = st;
-      if (papel === 'tela' && par.tr.tela && ev.transceiver !== par.tr.tela) {
+      // (1.0.26) qual é a tela de sempre e qual é a do modo jogo vem da ORDEM (a de sempre é o 2º vídeo; a do modo jogo vem depois). Antes vinha
+      // de par.tr.tela, que quem RESPONDE só marca depois (ligarTrilhas): numa conexão refeita com a tela já ligada, a do modo jogo chegava
+      // na oferta e não era reconhecida (a imagem não voltava para quem tinha caído e o pedido de quadro inteiro ia para a trilha errada)
+      const jogo = papel === 'tela' && ordemVideo(pc, ev.transceiver) >= 2;
+      if (papel === 'tela' && !jogo) par.telaBase = st;
+      // (1.0.26) negociação pequena: a tela do modo jogo que chegou de lá é sempre H.264; a próxima oferta DAQUI (refazer o caminho) não repete
+      // os ~17 formatos do navegador nela (os outros vídeos que vieram de lá ganham a lista enxuta antes de cada oferta: enxugarPc)
+      if (jogo) A.codec.preferir(ev.transceiver, { pref: 'h264-alto', soH264: true });
+      if (jogo) {
         par.rxJogo = ev.transceiver;
         ev.track.addEventListener('ended', () => { if (par.rxJogo !== ev.transceiver) return; par.rxJogo = null; par.midia.tela = par.telaBase || null; pintarTudo(); });
       }
@@ -794,13 +874,15 @@
       const m = minhas();
       par.tr.voz = par.pc.addTransceiver(m.voz || 'audio', { direction: 'sendrecv' }); A.codec.somRobusto(par.tr.voz);
       par.tr.cam = par.pc.addTransceiver(m.cam || 'video', { direction: 'sendrecv' });
+      A.codec.enxugarTr(par.tr.cam); // (1.0.26) negociação pequena
       par.tr.tela = par.pc.addTransceiver(m.tela || 'video', { direction: 'sendrecv' });
       preferirTela(par.tr.tela);
       par.tr.somTela = par.pc.addTransceiver(m.somTela || 'audio', { direction: 'sendrecv' }); A.codec.somRobusto(par.tr.somTela);
       ligarTelaJogo(par);
     }
+    A.codec.enxugarPc(par.pc); // (1.0.26) negociação pequena
     await par.pc.setLocalDescription(await par.pc.createOffer(reiniciar ? { iceRestart: true } : undefined));
-    sinal(par.codigo, par.dev, { t: 'oferta', sdp: par.pc.localDescription.sdp, ...meuEstado() });
+    sinal(par.codigo, par.dev, { t: 'oferta', sdp: par.pc.localDescription.sdp, pc: par.pcId, ...meuEstado() });
     vigiarOferta(par);
   }
   // (1.0.3) a resposta não veio (a oferta ou a resposta se perdeu no caminho): desfaz a oferta e manda de novo. Antes a conexão ficava parada
@@ -816,7 +898,7 @@
       cadeia = cadeia.then(async () => {
         if (!ch || ch.pares.get(par.chave) !== par || par.pc.signalingState !== 'have-local-offer') return;
         if (par.pc.currentRemoteDescription) { await par.pc.setLocalDescription({ type: 'rollback' }); await ofertar(par, par.pc.connectionState !== 'connected'); }
-        else { sinal(par.codigo, par.dev, { t: 'oferta', sdp: par.pc.localDescription.sdp, ...meuEstado() }); vigiarOferta(par); } // a primeira: a mesma de novo
+        else { sinal(par.codigo, par.dev, { t: 'oferta', sdp: par.pc.localDescription.sdp, pc: par.pcId, ...meuEstado() }); vigiarOferta(par); } // a primeira: a mesma de novo
       }).catch((e) => A.log.aviso('chamada: oferta de novo', e));
     }, 9000);
   }
@@ -926,13 +1008,28 @@
     refazerPar(par, { relay: false });
     return true;
   }
+  // (1.0.26) PARA MEDIR COM QUEM USA: a cada minuto assistindo a tela de alguém, uma linha no registro (só no registro, nada na tela) com
+  // como a imagem chegou: quadros/s, pacotes perdidos, reenvios pedidos, quadros inteiros e congelamentos. É o que diz, com a internet de
+  // verdade de cada um, quanto a perda pesa (e se vale o canal próprio com correção, plano da transmissão). Sem IP nem nada da rede
+  function resumoTela(par, x) {
+    if (!x) return;
+    const v = { t: performance.now(), dec: x.framesDecoded || 0, pac: x.packetsReceived || 0, perd: x.packetsLost || 0, nack: x.nackCount || 0, pli: (x.pliCount || 0) + (x.firCount || 0), chave: x.keyFramesDecoded || 0, cong: x.freezeCount || 0, congS: x.totalFreezesDuration || 0, ssrc: x.ssrc };
+    const a = par.resumoAnt;
+    if (!a || a.ssrc !== v.ssrc || v.dec < a.dec) { par.resumoAnt = v; return; } // começou agora (ou a conexão foi refeita): mede a partir daqui
+    const seg = (v.t - a.t) / 1000; if (seg < 60) return;
+    par.resumoAnt = v;
+    const pac = v.pac - a.pac, perd = Math.max(0, v.perd - a.perd);
+    A.log.info('tela da chamada: a imagem de', par.codigo, 'no último minuto:', Math.round((v.dec - a.dec) / seg) + ' quadros/s,', (pac + perd ? (100 * perd / (pac + perd)).toFixed(2) : '0') + '% dos pacotes perdidos,', (v.nack - a.nack) + ' reenvios pedidos,', (v.pli - a.pli) + ' quadros inteiros pedidos,', (v.chave - a.chave) + ' recebidos,', (v.cong - a.cong) + ' congelamentos (' + (v.congS - a.congS).toFixed(1) + ' s)');
+  }
   async function vigiarCongelada(par) {
     const tr = par.rxJogo || (par.tr && par.tr.tela);
     if (!par.tela || !par.midia.tela || !tr || !tr.receiver) { par.congN = 0; par.mostN = 0; return; }
     const ctlR = A.receptor && A.receptor.de && A.receptor.de(tr.receiver), proprio = !!(ctlR && ctlR.proprio);
     let dec = -1, pac = -1;
-    try { (await tr.receiver.getStats()).forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'video') { dec = x.framesDecoded || 0; pac = x.packetsReceived || 0; } }); } catch (_) { return; }
+    let rtp = null;
+    try { (await tr.receiver.getStats()).forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'video') { dec = x.framesDecoded || 0; pac = x.packetsReceived || 0; rtp = x; } }); } catch (_) { return; }
     if (!ch || ch.pares.get(par.chave) !== par) return;
+    resumoTela(par, rtp);
     // os quadros que de fato aparecem no vídeo grande (só com a janela à vista: escondida, o navegador não desenha e nada está errado)
     const v = ch.ui && ch.ui.palcoVideo;
     const vendo = !!(v && v.srcObject === par.midia.tela && v.isConnected && document.visibilityState === 'visible');
@@ -1025,6 +1122,7 @@
     if (!semSom && ch && ch.anunciados) ch.anunciados.delete(par.codigo); // saiu de verdade: se voltar, o som de entrar toca de novo
     if (tocouEntrar && !semSom && ch && !ch.encerrando) A.som.tocar('cham-saiu'); // (0.7.0) outra pessoa saiu
     try { par.pc.close(); } catch (_) { /* já fechou */ }
+    if (par.portaAberta && window.aero && window.aero.porta) { window.aero.porta.fechar(par.portaAberta).catch(() => {}); par.portaAberta = 0; } // (1.0.26)
     Object.values(par.som || {}).forEach((s) => s.parar());
     if (par.tile) par.tile.remove();
     const pessoa = participanteCtl(par.chave);
@@ -1168,6 +1266,7 @@
   function aoDadoCtl(par, dados) {
     if (!ch || ch.pares.get(par.chave) !== par || typeof dados !== 'string' || dados.length > 16384) return;
     if (dados.startsWith('{"t":"ms"')) { let m; try { m = JSON.parse(dados); } catch (_) { return; } msDoPar(par, m.v); return; } // (1.0.0) o ms da pessoa, direto dela
+    if (dados.startsWith('{"t":"telaMin"')) { let m; try { m = JSON.parse(dados); } catch (_) { return; } par.telaMin = m.v === true ? Date.now() : 0; pintarTudo(); return; } // (1.0.26) a janela que essa pessoa transmite minimizou
     if (!dados.startsWith('{"t":"ctlp"')) { A.evt.emit('chctl:dc', { de: par.chave, dados }); return; }
     let m; try { m = JSON.parse(dados); } catch (_) { return; }
     if (m.a === 'lista' && Array.isArray(m.l)) {
@@ -1348,7 +1447,7 @@
     if (c.noServidor) avisarServidor(c.saindo && !c.pares.size ? 'cancelar' : 'sair', {}, c).catch(() => {}); // ninguém atendeu: para de tocar nos outros
     pararToque();
     c.timers.forEach((t) => { clearTimeout(t); clearInterval(t); }); clearTimeout(c.sozinhoT);
-    for (const par of c.pares.values()) { try { par.pc.close(); } catch (_) { /* ok */ } Object.values(par.som || {}).forEach((s) => s.parar()); }
+    for (const par of c.pares.values()) { try { par.pc.close(); } catch (_) { /* ok */ } Object.values(par.som || {}).forEach((s) => s.parar()); if (par.portaAberta && window.aero && window.aero.porta) window.aero.porta.fechar(par.portaAberta).catch(() => {}); } // (1.0.26) as portas no roteador fecham junto
     [c.mic, c.cam].forEach((t) => t && t.stop());
     largarMic();
     CH._telaCheia = null; // (1.0.8) não segura a janela (e o chat) da chamada que acabou
@@ -2005,6 +2104,7 @@
       if (p.tipo === 'foto' && A.extras) A.extras.marcarChamada(ui.palcoAv, p.pessoa.codigo); // (1.0.2) a foto grande também tem o anel de fala da pessoa
       ui.palcoNome.textContent = p.nome;
     } else ui.palcoVideo.srcObject = null;
+    { const q = p && p.tipo === 'tela' && !p.eu ? ch.pares.get(p.chave) : null; ui.avisoMin.hidden = !(q && q.telaMin && Date.now() - q.telaMin < 10000); } // (1.0.26) apaga sozinho em 10 s se parar de chegar
     pintarCanto(p);
     pintarVendo(p);
     pintarVideos();
@@ -2147,7 +2247,8 @@
     const palcoCtl = h('div', { class: 'cham-palco-ctl' }, h('span', { class: 'cham-zoom-grupo' }, zb('menos', T('Diminuir', 'Zoom out'), () => CH.zoom(1 / 1.25)), zoomTxt, zb('mais', T('Aumentar', 'Zoom in'), () => CH.zoom(1.25))), zb('expandir', T('Tela cheia', 'Fullscreen'), telaCheia), zb('fechar', T('Voltar ao normal', 'Back to normal'), () => { if (ch.foco) { ch.foco = null; ch.focoPessoa = false; zoomReset(); A.som.tocar('fechar'); pintarTudo(); } else { ch.semAuto = true; zoomReset(); pintarTudo(); } }));
     const canto = h('div', { class: 'cham-canto', hidden: true }); // (1.0.2) as câmeras no cantinho da tela grande
     const vendoBox = h('div', { class: 'cham-vendo', hidden: true }); // (1.0.25) quem está assistindo esta tela
-    const palco = h('div', { class: 'cham-palco' }, palcoMidia, palcoNome, palcoCtl, canto, vendoBox);
+    const avisoMin = h('div', { class: 'aviso-minimizada', hidden: true, role: 'status' }, T('A janela transmitida está minimizada', 'The shared window is minimized'));
+    const palco = h('div', { class: 'cham-palco' }, palcoMidia, avisoMin, palcoNome, palcoCtl, canto, vendoBox);
     // (1.0.2) arrastar câmeras e telas entre a fila de pessoas e o cantinho da tela grande (e mudar a ordem dentro do canto)
     const DND = 'application/x-aero-canto';
     let doCanto = '';
@@ -2425,7 +2526,7 @@
     if (A.extras && A.extras.pintarTelaChamada) A.extras.pintarTelaChamada(el); // (1.0.2) a cor, a imagem, as bolhas e os acessórios que você escolheu para a sua tela
     document.body.append(el);
     const roGrade = new ResizeObserver(() => pintarGrade()); roGrade.observe(pessoas); // (1.0.2) a grade de muita gente acompanha o tamanho da janela
-    ch.ui = { el, bChamar, arrJanela, pessoas, canto, vendo: vendoBox, cantoEls: new Map(), palco, palcoVideo, palcoNome, palcoAv, palcoMidia, zoomTxt, estado, miniAvs, bMic, bCam, bTela, bSom, bSinal, msEl, miniMic, euTile, euVideo, abrirChat, chatAberto: () => !chatBox.hidden, pintarCtl, limpar: () => { roGrade.disconnect(); offsCtl.forEach((f) => f()); camCur.limpar(); if (E.lock && nosso()) E.sairLock('fim'); document.removeEventListener('keydown', tecla); if (palco.classList.contains('cheio')) telaCheia(false); if (chatCx) chatCx.limpar(); } };
+    ch.ui = { el, bChamar, arrJanela, pessoas, canto, vendo: vendoBox, cantoEls: new Map(), palco, palcoVideo, avisoMin, palcoNome, palcoAv, palcoMidia, zoomTxt, estado, miniAvs, bMic, bCam, bTela, bSom, bSinal, msEl, miniMic, euTile, euVideo, abrirChat, chatAberto: () => !chatBox.hidden, pintarCtl, limpar: () => { roGrade.disconnect(); offsCtl.forEach((f) => f()); camCur.limpar(); if (E.lock && nosso()) E.sairLock('fim'); document.removeEventListener('keydown', tecla); if (palco.classList.contains('cheio')) telaCheia(false); if (chatCx) chatCx.limpar(); } };
     CH.ativa = ch; garantirCtx();
     for (const par of ch.pares.values()) pessoas.append(tilePar(par));
     CH.modo('max');

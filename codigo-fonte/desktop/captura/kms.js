@@ -23,14 +23,15 @@ const FONTE_CORE = path.join(__dirname, 'aero-core.c');
 // (1.0.25) o update automático leva os módulos dos dois sistemas (aero-core-linux.node / aero-core-win32.node); o instalador traz aero-core.node
 const MODULO = [`aero-core-${process.platform}.node`, 'aero-core.node'].map((n) => path.join(__dirname, n)).find((f) => fs.existsSync(f)) || path.join(__dirname, 'aero-core.node');
 const AUXILIAR = path.join(__dirname, 'core-auxiliar.js');
-const LIBS_CORE = [...LIBS, 'gio-2.0', 'gio-unix-2.0', 'libpipewire-0.3'];
+const LIBS_CORE = [...LIBS, 'libva', 'gio-2.0', 'gio-unix-2.0', 'libpipewire-0.3']; // libva: o codificador próprio (aero-va.c) fala direto com a placa
 
 const sh = (cmd, args, opts = {}) => new Promise((resolve) => {
   execFile(cmd, args, { timeout: opts.timeout || 20000, maxBuffer: 8 << 20, env: { ...process.env, LC_ALL: 'C', LANG: 'C' }, ...opts }, (err, out, eo) => resolve({ ok: !err, out: String(out || ''), erro: String(eo || (err && err.message) || '') }));
 });
 const existe = (p) => { try { fs.accessSync(p); return true; } catch (e) { return false; } };
 const hashFonte = () => crypto.createHash('sha256').update(fs.readFileSync(FONTE)).digest('hex').slice(0, 16);
-const hashCore = () => crypto.createHash('sha256').update(fs.readFileSync(FONTE_CORE)).update(fs.readFileSync(FONTE)).digest('hex').slice(0, 16);
+const FONTE_VA = path.join(__dirname, 'aero-va.c'); // (1.0.26) o codificador próprio (incluído pelo aero-core.c)
+const hashCore = () => crypto.createHash('sha256').update(fs.readFileSync(FONTE_CORE)).update(fs.readFileSync(FONTE)).update(fs.readFileSync(FONTE_VA)).digest('hex').slice(0, 16);
 
 // a placa que está mostrando a imagem: o /dev/dri/cardN com uma saída conectada
 function aparelho() {
@@ -55,7 +56,7 @@ function criarLeitor(aoQuadro) {
       const n = buf.readUInt32LE(i + 3);
       if (n > 32 << 20) { i += 2; continue; }
       if (buf.length - i < 15 + n) break;
-      aoQuadro({ chave: (buf[i + 2] & 1) === 1, canal: buf[i + 2] >> 4, us: Number(buf.readBigUInt64LE(i + 7)), dados: buf.subarray(i + 15, i + 15 + n) });
+      aoQuadro({ chave: (buf[i + 2] & 1) === 1, canal: buf[i + 2] >> 4, camada: (buf[i + 2] >> 1) & 3, us: Number(buf.readBigUInt64LE(i + 7)), dados: buf.subarray(i + 15, i + 15 + n) });
       i += 15 + n;
     }
     buf = i >= buf.length ? Buffer.alloc(0) : buf.subarray(i);
@@ -170,11 +171,12 @@ function criarKms({ pastaDados, log = () => {}, pastaPronta = process.resourcesP
       const pasta = path.join(pastaDados, 'nativo'); fs.mkdirSync(pasta, { recursive: true });
       const saida = binCore(), flags = await sh('pkg-config', ['--cflags', '--libs', ...LIBS_CORE]);
       if (!flags.ok) return { ...e, pronto: false, erro: 'pkg-config: ' + flags.erro.slice(0, 200) };
-      // a fonte fica dentro do asar (o cc não enxerga): copia as duas para uma pasta só nossa e compila de lá
+      // a fonte fica dentro do asar (o cc não enxerga): copia as três para uma pasta só nossa e compila de lá
       const tmp = fs.mkdtempSync(path.join(pasta, 'fonte-'));
       try {
-        fs.writeFileSync(path.join(tmp, 'aero-kms.c'), fs.readFileSync(FONTE)); fs.writeFileSync(path.join(tmp, 'aero-core.c'), fs.readFileSync(FONTE_CORE));
-        const r = await sh('cc', ['-O2', '-pthread', '-o', saida + '.novo', path.join(tmp, 'aero-core.c'), ...flags.out.trim().split(/\s+/)], { timeout: 180000 });
+        fs.writeFileSync(path.join(tmp, 'aero-kms.c'), fs.readFileSync(FONTE)); fs.writeFileSync(path.join(tmp, 'aero-core.c'), fs.readFileSync(FONTE_CORE)); fs.writeFileSync(path.join(tmp, 'aero-va.c'), fs.readFileSync(FONTE_VA));
+        try { fs.mkdirSync(path.join(tmp, 'ffnvcodec')); fs.writeFileSync(path.join(tmp, 'ffnvcodec', 'nvEncodeAPI.h'), fs.readFileSync(path.join(__dirname, 'terceiros', 'ffnvcodec', 'nvEncodeAPI.h'))); } catch (er) { /* sem ele, o aero-core compila sem o NVENC */ } // (1.0.26)
+        const r = await sh('cc', ['-O2', '-pthread', '-I' + tmp, '-o', saida + '.novo', path.join(tmp, 'aero-core.c'), ...flags.out.trim().split(/\s+/)], { timeout: 180000 });
         if (!r.ok) { log('aero-core: compilar ' + r.erro.slice(0, 400)); return { ...e, pronto: false, erro: 'compilar' }; }
         fs.renameSync(saida + '.novo', saida);
         for (const f of fs.readdirSync(pasta)) if (/^aero-core-[0-9a-f]{16}$/.test(f) && path.join(pasta, f) !== saida) try { fs.unlinkSync(path.join(pasta, f)); } catch (er) { /* ok */ } // as versões antigas

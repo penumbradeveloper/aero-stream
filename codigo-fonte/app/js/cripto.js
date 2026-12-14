@@ -221,6 +221,38 @@
   }
   const embrulhar = async (s, kBruta) => { const iv = crypto.getRandomValues(new Uint8Array(12)); return b64(iv) + '.' + b64(await aes(s, kBruta, iv)); };
 
+  // (1.0.26) SINAIS DA CHAMADA CIFRADOS DE PONTA A PONTA: a negociação (SDP) e os caminhos (ICE) levam os endereços (IP) de cada um. Eles
+  // passam pelo servidor, que agora só repassa um pacote fechado: AES-GCM com o segredo ECDH entre a chave da MINHA conta e a da conta da
+  // outra pessoa (as mesmas das mensagens do Aero Talk). Formato: "<minha chave>.<a dele>.<iv>.<cifra>". Sem a chave de alguém (conta
+  // trancada neste aparelho, conta antiga sem chave): null, e quem chamou manda como antes
+  const passar = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+  const comprimir = async (b) => { try { return window.CompressionStream ? await passar(b, new CompressionStream('deflate-raw')) : null; } catch (e) { return null; } };
+  const descomprimir = (b) => passar(b, new DecompressionStream('deflate-raw'));
+  C.cifrarPara = async (codigo, texto) => {
+    try {
+      if (!C.pronto) return null;
+      const eu = minhaConta(); if (!eu || !C.kid) return null;
+      const d = (await diretorio([codigo]))[codigo], ele = d && d.conta; if (!ele || !ele.pub || !ele.kid) return null;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      // comprimido antes de cifrar (a negociação encolhe ~4x; cifrada e em texto ela cresceria 1/3 e passaria dos 16 KB do servidor antigo)
+      const z = await comprimir(new TextEncoder().encode(texto));
+      return (z ? 'z' : '') + C.kid + '.' + ele.kid + '.' + b64(iv) + '.' + b64(await aes(await segredo(eu.priv, ele.pub), z || new TextEncoder().encode(texto), iv));
+    } catch (e) { return null; }
+  };
+  C.abrirDe = async (codigo, env) => {
+    try {
+      if (!C.pronto) await C.iniciar();
+      let e = String(env || ''); const z = e[0] === 'z'; if (z) e = e.slice(1);
+      const [kc, kd, iv, ct] = e.split('.'); if (!ct || !conta) return null;
+      const minha = conta.chaves[kd]; if (!minha) return null;
+      const pub = await pubRemetente(codigo, { kc }, true); if (!pub) return null;
+      const bytes = await desaes(await segredo(minha.priv, pub), deb64(ct), deb64(iv));
+      return new TextDecoder().decode(z ? await descomprimir(bytes) : bytes);
+    } catch (e) { return null; }
+  };
+  // a chave pública de quem vai entrar na chamada, buscada antes (a primeira oferta não espera o servidor)
+  C.prepararPara = (codigos) => { diretorio(codigos).catch(() => {}); };
+
   // Cifra um objeto para a chave da conta de cada pessoa (inclui a sua)
   C.cifrar = async (obj, codigos) => {
     if (!C.pronto) await C.iniciar();

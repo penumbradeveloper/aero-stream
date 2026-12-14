@@ -427,11 +427,57 @@ static pthread_mutex_t travaSaida = PTHREAD_MUTEX_INITIALIZER;
 // padrão é um canal por vez; AERO_CORE_PARALELO=1 liga os fios (para medir)
 static int paralelo = 0;
 
+// ======================================================================== (1.0.26) o codificador próprio (aero-va.c): camadas de quadros
+// Um canal codifica pelo aero-va.c (quadros em camadas T0/T1/T2: quem tem internet fraca recebe menos quadros, sem nada a mais aqui; e a taxa
+// muda sem reabrir o codificador). Se ele não abrir ou falhar, o canal segue pelo FFmpeg como antes. AERO_CORE_VA=0 desliga (para comparar)
+#include "aero-va.c"
+static VADisplay vaDpy = NULL; static int usarVa = 1;
+static VaH264 *vaEnc[CANAIS]; static AVFrame *vaSegura[CANAIS]; static int vaRecusado[CANAIS];
+static void vaSoltarCanal(int id) { if (vaEnc[id]) { vaFechar(vaEnc[id]); vaEnc[id] = NULL; } av_frame_free(&vaSegura[id]); }
+// o mesmo pacote "AK" do mandar(), com a camada nos bits 1-2 (0 = T0, 1 = T1, 2 = T2; o FFmpeg manda sempre 0 = "não pule")
+static int mandarVa(const uint8_t *d, int n, int chave, int cam, int64_t capt, int id) {
+  uint8_t cab[15] = {'A', 'K', (uint8_t)((chave ? 1 : 0) | ((cam & 3) << 1) | (id << 4))};
+  uint32_t t32 = (uint32_t)n; uint64_t t = (uint64_t)capt;
+  for (int i = 0; i < 4; i++) cab[3 + i] = (uint8_t)(t32 >> (8 * i));
+  for (int i = 0; i < 8; i++) cab[7 + i] = (uint8_t)(t >> (8 * i));
+  pthread_mutex_lock(&travaSaida);
+  int r = escreverTudo(cab, sizeof cab) || escreverTudo(d, (size_t)n) ? -1 : 0;
+  pthread_mutex_unlock(&travaSaida);
+  return r;
+}
+// 1 = codificado pelo próprio, 0 = este quadro vai pelo FFmpeg, -1 = o app fechou a leitura
+static int codificarVa(Canal *c, int id, AVFrame *fq, int64_t capt) {
+  if (!usarVa || !vaDpy || vaRecusado[id] || fq->format != AV_PIX_FMT_VAAPI) return 0;
+  VaH264 *e = vaEnc[id];
+  if (e && (e->w != fq->width || e->h != fq->height || e->fps != c->fpsC)) { vaSoltarCanal(id); e = NULL; }
+  if (!e) {
+    int cor[4] = {fq->color_primaries != AVCOL_PRI_UNSPECIFIED ? (int)fq->color_primaries : -1, fq->color_trc != AVCOL_TRC_UNSPECIFIED ? (int)fq->color_trc : -1,
+                  fq->colorspace != AVCOL_SPC_UNSPECIFIED ? (int)fq->colorspace : -1, fq->color_range == AVCOL_RANGE_UNSPECIFIED ? -1 : fq->color_range == AVCOL_RANGE_JPEG};
+    e = vaEnc[id] = vaAbrir(vaDpy, fq->width, fq->height, c->fpsC, c->kbps, cor);
+    if (!e) { vaRecusado[id] = 1; fprintf(stderr, "CODIFICADOR ffmpeg (o proprio nao abriu)\n"); fflush(stderr); return 0; }
+    c->pedirIdr = 1; c->kbpsAtual = c->kbps;
+    fprintf(stderr, "CODIFICADOR proprio %d (camadas, taxa %s)\n", id, e->vbr ? "variavel com teto" : "fixa"); fflush(stderr);
+  }
+  if (c->kbps != c->kbpsAtual) { vaTaxa(e, c->kbps); c->kbpsAtual = c->kbps; fprintf(stderr, "TAXA %d %d\n", id, c->kbps); fflush(stderr); }
+  int idr = c->pedirIdr; c->pedirIdr = 0;
+  uint8_t *d = NULL; int tam = 0, cam = 0, ch = 0; int64_t hp = capt;
+  if (vaCodificar(e, (VASurfaceID)(uintptr_t)fq->data[3], idr, capt, &d, &tam, &cam, &ch, &hp) < 0) {
+    vaSoltarCanal(id); vaRecusado[id] = 1; c->pedirIdr = 1; // o FFmpeg assume já neste quadro, começando inteiro
+    fprintf(stderr, "CODIFICADOR ffmpeg (o proprio falhou)\n"); fflush(stderr); return 0;
+  }
+  // a placa ainda lê a imagem deste quadro até o próximo: segura ela; a do anterior (já codificada) pode ir
+  AVFrame *velho = vaSegura[id]; vaSegura[id] = av_frame_clone(fq); av_frame_free(&velho);
+  if (tam && mandarVa(d, tam, ch, cam, hp, id) < 0) return -1;
+  return 1;
+}
+
 static int mandarTravado(AVPacket *pk, int64_t capt, int id) { pthread_mutex_lock(&travaSaida); int r = mandar(pk, capt, id); pthread_mutex_unlock(&travaSaida); return r; }
 // o mesmo do codificarCanal do aero-kms, sem a conta do ritmo (o laço principal já decidiu que o quadro é deste canal) e com a saída travada
 static int codificarNoFio(Canal *c, int id, AVFrame *vf, AVFrame *fq, AVPacket *saida, int64_t capt) {
   if (!c->src || av_buffersrc_add_frame_flags(c->src, vf, AV_BUFFERSRC_FLAG_KEEP_REF) < 0) return 0;
   while (av_buffersink_get_frame(c->sink, fq) >= 0) {
+    int v = codificarVa(c, id, fq, capt);
+    if (v) { av_frame_unref(fq); if (v < 0) return -1; continue; }
     talvezTrocarTaxa(c, id);
     if (!c->enc) { av_frame_unref(fq); break; }
     c->capt[c->n & 63] = capt; fq->pts = c->n++;
@@ -506,7 +552,7 @@ static void lerComandosCore(void) {
         if (!ca->ativo || ca->alt != b || ca->fps != c) ca->refazer = 1;
         ca->ativo = 1; ca->alt = b; ca->fps = c; ca->kbps = d;
       }
-      else if (ini[0] == 'X' && k >= 1 && canalValido(a)) { travarCanal(a); canais[a].ativo = 0; fecharCanal(&canais[a]); soltarCanal(a); }
+      else if (ini[0] == 'X' && k >= 1 && canalValido(a)) { travarCanal(a); canais[a].ativo = 0; vaSoltarCanal(a); vaRecusado[a] = 0; fecharCanal(&canais[a]); soltarCanal(a); }
       else if (ini[0] == 'Q') sair = 1;
       ini = fim + 1;
     }
@@ -519,9 +565,194 @@ static void lerComandosCore(void) {
 static void refazerTudo(void) {
   for (int i = 0; i < nAlvos; i++) { apagarImagem(dpy, alvos[i].img); glDeleteTextures(1, &alvos[i].tex); glDeleteFramebuffers(1, &alvos[i].fbo); }
   nAlvos = 0;
-  for (int i = 0; i < CANAIS; i++) if (canais[i].ativo) { travarCanal(i); fecharCanal(&canais[i]); canais[i].refazer = 1; soltarCanal(i); }
+  for (int i = 0; i < CANAIS; i++) if (canais[i].ativo) { travarCanal(i); vaSoltarCanal(i); fecharCanal(&canais[i]); canais[i].refazer = 1; soltarCanal(i); }
   av_buffer_unref(&rgb);
 }
+
+// ======================================================================== (1.0.26) NVIDIA no Linux: NVENC
+// A NVIDIA não codifica pelo VA-API no Linux (o driver dela só decodifica), então lá o Aero Core não abria e a transmissão ia pelo caminho
+// antigo, codificada no processador. Aqui, sem VA-API e com o codificador da NVIDIA presente (libnvidia-encode, que vem com o driver), a
+// imagem do portal (DMA-BUF) é desenhada pelo OpenGL no tamanho de cada canal e o NVENC lê direto dessa textura (ele aceita o OpenGL como
+// "aparelho" no Linux): nada passa pela memória do computador. Sem camadas de quadros por enquanto (todo quadro vai para todos, como no
+// FFmpeg). Qualquer falha ao abrir: o Aero Core sai com erro e o app usa a captura de antes, como hoje. AERO_CORE_NVENC=0 desliga; =1 tenta o
+// NVENC mesmo com VA-API (para testar). NÃO TESTADO numa NVIDIA de verdade (escrito sem uma placa dessas aqui): conferir com os amigos.
+#if __has_include("ffnvcodec/nvEncodeAPI.h")
+#include <dlfcn.h>
+#include "ffnvcodec/nvEncodeAPI.h"
+#define AERO_NV 1
+static NV_ENCODE_API_FUNCTION_LIST nvf;
+static int nvAbrirBiblioteca(void) {
+  void *b = dlopen("libnvidia-encode.so.1", RTLD_NOW | RTLD_LOCAL);
+  if (!b) return -1;
+  NVENCSTATUS (*maxVer)(uint32_t *) = (NVENCSTATUS (*)(uint32_t *))dlsym(b, "NvEncodeAPIGetMaxSupportedVersion");
+  NVENCSTATUS (*criar)(NV_ENCODE_API_FUNCTION_LIST *) = (NVENCSTATUS (*)(NV_ENCODE_API_FUNCTION_LIST *))dlsym(b, "NvEncodeAPICreateInstance");
+  if (!maxVer || !criar) return -1;
+  uint32_t v = 0; if (maxVer(&v) != NV_ENC_SUCCESS) return -1;
+  if (v < ((NVENCAPI_MAJOR_VERSION << 4) | NVENCAPI_MINOR_VERSION)) { fprintf(stderr, "ERRO nvenc driver antigo (%u.%u)\n", v >> 4, v & 15); fflush(stderr); return -1; }
+  memset(&nvf, 0, sizeof nvf); nvf.version = NV_ENCODE_API_FUNCTION_LIST_VER;
+  if (criar(&nvf) != NV_ENC_SUCCESS || !nvf.nvEncOpenEncodeSessionEx) return -1;
+  return 0;
+}
+
+typedef struct { void *enc, *bs; NV_ENC_REGISTERED_PTR reg; NV_ENC_INITIALIZE_PARAMS ini; NV_ENC_CONFIG cfg; GLuint tex, fbo; int w, h, fps, kbps; } Nv;
+static Nv nv[CANAIS];
+static void nvFechar(Nv *e) {
+  if (e->enc) {
+    if (e->reg) nvf.nvEncUnregisterResource(e->enc, e->reg);
+    if (e->bs) nvf.nvEncDestroyBitstreamBuffer(e->enc, e->bs);
+    nvf.nvEncDestroyEncoder(e->enc);
+  }
+  if (e->fbo) glDeleteFramebuffers(1, &e->fbo);
+  if (e->tex) glDeleteTextures(1, &e->tex);
+  memset(e, 0, sizeof *e);
+}
+static void nvTaxa(Nv *e, int kbps) { // a média no teto (taxa variável com teto, como nos outros); o "balde" de ~1 quadro: tamanho estável
+  NV_ENC_RC_PARAMS *rc = &e->cfg.rcParams;
+  rc->rateControlMode = NV_ENC_PARAMS_RC_VBR; rc->averageBitRate = rc->maxBitRate = (uint32_t)kbps * 1000;
+  rc->vbvBufferSize = rc->vbvInitialDelay = (uint32_t)((int64_t)kbps * 1000 / e->fps);
+  e->kbps = kbps;
+}
+static int nvAbrir(Nv *e, int w, int h, int fpsC, int kbpsC) {
+  NVENCSTATUS r;
+  NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS op = {0}; op.version = NV_ENC_OPEN_ENCODE_SESSION_EX_PARAMS_VER; op.deviceType = NV_ENC_DEVICE_TYPE_OPENGL; op.device = NULL; op.apiVersion = NVENCAPI_VERSION;
+  if ((r = nvf.nvEncOpenEncodeSessionEx(&op, &e->enc)) != NV_ENC_SUCCESS) { e->enc = NULL; fprintf(stderr, "ERRO nvenc abrir sessao %d\n", (int)r); fflush(stderr); return -1; }
+  e->w = w; e->h = h; e->fps = fpsC;
+  NV_ENC_PRESET_CONFIG pc = {0}; pc.version = NV_ENC_PRESET_CONFIG_VER; pc.presetCfg.version = NV_ENC_CONFIG_VER;
+  if ((r = nvf.nvEncGetEncodePresetConfigEx(e->enc, NV_ENC_CODEC_H264_GUID, NV_ENC_PRESET_P1_GUID, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, &pc)) != NV_ENC_SUCCESS) { fprintf(stderr, "ERRO nvenc preset %d\n", (int)r); fflush(stderr); nvFechar(e); return -1; }
+  e->cfg = pc.presetCfg; e->cfg.version = NV_ENC_CONFIG_VER;
+  e->cfg.profileGUID = NV_ENC_H264_PROFILE_HIGH_GUID;
+  e->cfg.gopLength = (uint32_t)fpsC * 4; e->cfg.frameIntervalP = 1; // sem quadros B; quadro inteiro quando pedido (ou a cada 4 s, como no Windows)
+  nvTaxa(e, kbpsC);
+  NV_ENC_CONFIG_H264 *hc = &e->cfg.encodeCodecConfig.h264Config;
+  hc->idrPeriod = e->cfg.gopLength; hc->repeatSPSPPS = 1; hc->outputAUD = 0;
+  // cores: BT.709 16-235, o mesmo que o resto do Aero diz (o NVENC converte o RGB da textura seguindo isto)
+  hc->h264VUIParameters.videoSignalTypePresentFlag = 1; hc->h264VUIParameters.videoFormat = 5; hc->h264VUIParameters.videoFullRangeFlag = 0;
+  hc->h264VUIParameters.colourDescriptionPresentFlag = 1; hc->h264VUIParameters.colourPrimaries = 1; hc->h264VUIParameters.transferCharacteristics = 1; hc->h264VUIParameters.colourMatrix = 1;
+  NV_ENC_INITIALIZE_PARAMS *ip = &e->ini; memset(ip, 0, sizeof *ip);
+  ip->version = NV_ENC_INITIALIZE_PARAMS_VER; ip->encodeGUID = NV_ENC_CODEC_H264_GUID; ip->presetGUID = NV_ENC_PRESET_P1_GUID; ip->tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
+  ip->encodeWidth = ip->darWidth = ip->maxEncodeWidth = (uint32_t)w; ip->encodeHeight = ip->darHeight = ip->maxEncodeHeight = (uint32_t)h;
+  ip->frameRateNum = (uint32_t)fpsC; ip->frameRateDen = 1; ip->enablePTD = 1; ip->encodeConfig = &e->cfg;
+  if ((r = nvf.nvEncInitializeEncoder(e->enc, ip)) != NV_ENC_SUCCESS) { fprintf(stderr, "ERRO nvenc iniciar %d\n", (int)r); fflush(stderr); nvFechar(e); return -1; }
+  NV_ENC_CREATE_BITSTREAM_BUFFER cb = {0}; cb.version = NV_ENC_CREATE_BITSTREAM_BUFFER_VER;
+  if (nvf.nvEncCreateBitstreamBuffer(e->enc, &cb) != NV_ENC_SUCCESS) { nvFechar(e); return -1; }
+  e->bs = cb.bitstreamBuffer;
+  // a textura do canal (RGBA 8 bits = o ABGR do NVENC), onde o OpenGL desenha a imagem no tamanho do canal
+  glGenTextures(1, &e->tex); glBindTexture(GL_TEXTURE_2D, e->tex);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glGenFramebuffers(1, &e->fbo); glBindFramebuffer(GL_FRAMEBUFFER, e->fbo);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, e->tex, 0);
+  if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { erro("nvenc: alvo de desenho incompleto", 0); nvFechar(e); return -1; }
+  NV_ENC_INPUT_RESOURCE_OPENGL_TEX gt = {e->tex, GL_TEXTURE_2D};
+  NV_ENC_REGISTER_RESOURCE rr = {0}; rr.version = NV_ENC_REGISTER_RESOURCE_VER; rr.resourceType = NV_ENC_INPUT_RESOURCE_TYPE_OPENGL_TEX;
+  rr.width = (uint32_t)w; rr.height = (uint32_t)h; rr.pitch = (uint32_t)w * 4; rr.resourceToRegister = &gt; rr.bufferFormat = NV_ENC_BUFFER_FORMAT_ABGR; rr.bufferUsage = NV_ENC_INPUT_IMAGE;
+  if ((r = nvf.nvEncRegisterResource(e->enc, &rr)) != NV_ENC_SUCCESS) { fprintf(stderr, "ERRO nvenc textura %d\n", (int)r); fflush(stderr); nvFechar(e); return -1; }
+  e->reg = rr.registeredResource;
+  return 0;
+}
+// a taxa muda sem reabrir (e sem quadro inteiro)
+static void nvTrocarTaxa(Nv *e, int kbpsC) {
+  nvTaxa(e, kbpsC);
+  NV_ENC_RECONFIGURE_PARAMS rp = {0}; rp.version = NV_ENC_RECONFIGURE_PARAMS_VER; rp.reInitEncodeParams = e->ini; rp.reInitEncodeParams.encodeConfig = &e->cfg;
+  nvf.nvEncReconfigureEncoder(e->enc, &rp);
+}
+// codifica o que está na textura do canal e manda. 0 = ok, -1 = o app fechou a leitura, -2 = o codificador falhou
+static int nvCodificar(Nv *e, int id, int idr, int64_t n, int64_t capt) {
+  NV_ENC_MAP_INPUT_RESOURCE m = {0}; m.version = NV_ENC_MAP_INPUT_RESOURCE_VER; m.registeredResource = e->reg;
+  if (nvf.nvEncMapInputResource(e->enc, &m) != NV_ENC_SUCCESS) return -2;
+  NV_ENC_PIC_PARAMS pp = {0}; pp.version = NV_ENC_PIC_PARAMS_VER;
+  pp.inputWidth = (uint32_t)e->w; pp.inputHeight = (uint32_t)e->h; pp.inputPitch = (uint32_t)e->w; pp.inputBuffer = m.mappedResource; pp.bufferFmt = m.mappedBufferFmt;
+  pp.outputBitstream = e->bs; pp.pictureStruct = NV_ENC_PIC_STRUCT_FRAME; pp.inputTimeStamp = (uint64_t)n;
+  if (idr) pp.encodePicFlags = NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS;
+  NVENCSTATUS r = nvf.nvEncEncodePicture(e->enc, &pp);
+  int res = 0;
+  if (r == NV_ENC_SUCCESS) {
+    NV_ENC_LOCK_BITSTREAM lb = {0}; lb.version = NV_ENC_LOCK_BITSTREAM_VER; lb.outputBitstream = e->bs;
+    if (nvf.nvEncLockBitstream(e->enc, &lb) == NV_ENC_SUCCESS) {
+      int chave = lb.pictureType == NV_ENC_PIC_TYPE_IDR || lb.pictureType == NV_ENC_PIC_TYPE_I;
+      if (lb.bitstreamSizeInBytes && mandarVa(lb.bitstreamBufferPtr, (int)lb.bitstreamSizeInBytes, chave, 0, capt, id) < 0) res = -1;
+      nvf.nvEncUnlockBitstream(e->enc, e->bs);
+    } else res = -2;
+  } else if (r != NV_ENC_ERR_NEED_MORE_INPUT) res = -2;
+  nvf.nvEncUnmapInputResource(e->enc, m.mappedResource);
+  return res;
+}
+
+// o laço inteiro com o NVENC (o mesmo ritmo, comandos e avisos do laço do VA-API)
+static int rodarNvenc(void) {
+  uint32_t no = 0;
+  int fdPw = abrirPortal(&no);
+  if (fdPw < 0) { fecharPortal(); return 6; }
+  if (abrirPipewire(fdPw, no) < 0) { erro("PipeWire", 0); fecharPortal(); return 6; }
+  fprintf(stderr, "CODIFICADOR nvenc (NVIDIA, pela textura do OpenGL)\n"); fflush(stderr);
+  int64_t n = 0, proximo = agoraUs(), inicio = agoraUs(); int falhas = 0, pronto = 0, codigo = 0; uint32_t usadoW = 0, usadoH = 0;
+  while (!sair) {
+    lerComandosCore();
+    if (sair) break;
+    if (fonteAcabou) { if (fonteSemDmabuf) erro("o sistema não entrega a imagem pela placa (DMA-BUF)", 0); fprintf(stderr, "FIM fonte\n"); fflush(stderr); break; }
+    proximo += 1000000 / fps;
+    if (agoraUs() - proximo > 100000) proximo = agoraUs(); else esperarAte(proximo);
+    int64_t capt = av_gettime_relative();
+    int algum = 0; for (int i = 0; i < CANAIS; i++) { algum |= canais[i].ativo; if (!canais[i].ativo && nv[i].enc) nvFechar(&nv[i]); }
+    if (!algum) continue;
+    Quadro q;
+    int r = lerFonte(&q);
+    if (r == 1) { if (!pronto && agoraUs() - inicio > 10000000) { erro("a imagem não chegou", 0); codigo = 7; break; } continue; }
+    if (r < 0) { if (++falhas > fps * 3) { erro("não consegui ler a imagem", 0); codigo = 7; break; } continue; }
+    if (q.w < 16 || q.h < 16) { soltarQuadro(&q); continue; } // janela minimizada: segura o último quadro
+    if (q.w != usadoW || q.h != usadoH) { // tamanho novo (ou o primeiro): os canais são refeitos
+      usadoW = q.w; usadoH = q.h; largB = (int)q.w & ~1; altB = (int)q.h & ~1;
+      for (int i = 0; i < CANAIS; i++) { nvFechar(&nv[i]); if (canais[i].ativo) canais[i].refazer = 1; }
+    }
+    for (int i = 0; i < CANAIS; i++) {
+      Canal *c = &canais[i];
+      if (!c->ativo || !c->refazer) continue;
+      c->refazer = 0; nvFechar(&nv[i]);
+      c->altC = (c->alt < altB ? c->alt : altB) & ~1; c->larg = (int)((int64_t)largB * c->altC / altB) & ~1;
+      c->fpsC = c->fps < fps ? c->fps : fps; c->acc = fps;
+      if (nvAbrir(&nv[i], c->larg, c->altC, c->fpsC, c->kbps) < 0) { c->ativo = 0; if (i == 0 && !pronto) { codigo = 2; break; } continue; }
+      c->kbpsAtual = c->kbps; c->pedirIdr = 1;
+      fprintf(stderr, "TAXA %d %d\nCANAL %d %d %d %d\n", i, c->kbps, i, c->larg, c->altC, c->fpsC); fflush(stderr);
+    }
+    if (codigo) { soltarQuadro(&q); break; }
+    if (!pronto) {
+      if (!nv[0].enc) { soltarQuadro(&q); codigo = 2; break; }
+      pronto = 1; fprintf(stderr, "PRONTO %d %d %d\n", canais[0].larg, canais[0].altC, canais[0].fpsC); fflush(stderr);
+    }
+    EGLImageKHR img = importar(q.n, q.fd, q.off, q.pitch, q.w, q.h, q.formato, q.temMod, q.mod);
+    soltarQuadro(&q);
+    if (img == EGL_NO_IMAGE_KHR) { if (++falhas > fps * 3) { erro("não consegui converter a imagem", 0); codigo = 7; break; } continue; }
+    falhas = 0;
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, texTela); texDeImagem(GL_TEXTURE_EXTERNAL_OES, img);
+    glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    static const GLfloat v[] = {-1, -1, 1, -1, -1, 1, 1, 1};
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, v); glEnableVertexAttribArray(0);
+    for (int i = 0; i < CANAIS && !sair; i++) {
+      Canal *c = &canais[i]; Nv *e = &nv[i];
+      if (!c->ativo || !e->enc) continue;
+      c->acc += c->fpsC; if (c->acc < fps) continue; c->acc -= fps;
+      if (c->kbps != c->kbpsAtual) { nvTrocarTaxa(e, c->kbps); c->kbpsAtual = c->kbps; fprintf(stderr, "TAXA %d %d\n", i, c->kbps); fflush(stderr); }
+      glBindFramebuffer(GL_FRAMEBUFFER, e->fbo); glViewport(0, 0, e->w, e->h);
+      glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+      glFlush(); // (o NVENC lê a textura no mesmo contexto: a ordem é a da fila do OpenGL)
+      int idr = c->pedirIdr; c->pedirIdr = 0;
+      int k = nvCodificar(e, i, idr, n, capt);
+      if (k == -1) sair = 1;
+      else if (k == -2) { fprintf(stderr, "ERRO nvenc codificar canal %d\n", i); fflush(stderr); nvFechar(e); c->refazer = 1; if (i == 0 && ++falhas > 3) { codigo = 3; sair = 1; } }
+    }
+    n++;
+    apagarImagem(dpy, img);
+  }
+  if (laco) { pw_thread_loop_lock(laco); if (fluxo) pw_stream_disconnect(fluxo); pw_thread_loop_unlock(laco); pw_thread_loop_stop(laco); }
+  fecharPortal();
+  for (int i = 0; i < CANAIS; i++) nvFechar(&nv[i]);
+  return codigo;
+}
+#else
+#define AERO_NV 0
+static int nvAbrirBiblioteca(void) { return -1; }
+static int rodarNvenc(void) { return 5; }
+#endif
 
 int aero_core_main(int argc, char **argv) {
   // (Fase 2) o app pergunta se o aero-core que veio pronto no pacote abre neste PC (se faltar alguma biblioteca do sistema, nem chega aqui)
@@ -548,8 +779,13 @@ int aero_core_main(int argc, char **argv) {
   if (iniciarGl(render) < 0) { erro("OpenGL da placa (EGL)", 0); return 5; }
   lerModificadores();
   AVBufferRef *vaDev = NULL;
-  int r = av_hwdevice_ctx_create(&vaDev, AV_HWDEVICE_TYPE_VAAPI, render, NULL, 0);
+  // (1.0.26) NVIDIA: sem VA-API para codificar, vai pelo NVENC (se o driver tiver). AERO_CORE_NVENC=0 desliga; =1 força (para testar)
+  const char *evNv = getenv("AERO_CORE_NVENC");
+  int r = evNv && evNv[0] == '1' ? -1 : av_hwdevice_ctx_create(&vaDev, AV_HWDEVICE_TYPE_VAAPI, render, NULL, 0);
+  if (r < 0 && !(evNv && evNv[0] == '0') && nvAbrirBiblioteca() == 0) { av_buffer_unref(&vaDev); return rodarNvenc(); }
   if (r < 0) { erro("VA-API", r); return 5; }
+  { const char *ev = getenv("AERO_CORE_VA"); usarVa = !(ev && ev[0] == '0'); }
+  vaDpy = ((AVVAAPIDeviceContext *)((AVHWDeviceContext *)vaDev->data)->hwctx)->display;
 
   // 2) o seletor do sistema (ou a escolha lembrada) e a imagem pelo PipeWire
   uint32_t no = 0;
@@ -609,7 +845,7 @@ int aero_core_main(int argc, char **argv) {
       if ((r = av_hwframe_ctx_init(rgb)) < 0) { erro("imagens do VA-API", r); soltarQuadro(&q); break; }
     }
     for (int i = 0; i < CANAIS; i++) if (canais[i].ativo && canais[i].refazer) {
-      travarCanal(i); int ok = montarCanal(&canais[i], i) >= 0; if (!ok) canais[i].ativo = 0; soltarCanal(i);
+      travarCanal(i); vaSoltarCanal(i); int ok = montarCanal(&canais[i], i) >= 0; if (!ok) canais[i].ativo = 0; soltarCanal(i);
       if (!ok && i == 0 && !pronto) break;
     }
     if (!pronto) {
@@ -638,13 +874,16 @@ int aero_core_main(int argc, char **argv) {
     vf->pts = n++;
     if (paralelo) { // cada canal pega o quadro se for a vez dele (um canal de 30 fps numa captura de 60 pega um sim, outro não)
       for (int i = 0; i < CANAIS; i++) if (canais[i].ativo && canais[i].enc) { Canal *c = &canais[i]; c->acc += c->fpsC; if (c->acc >= fps) { c->acc -= fps; entregar(i, vf, capt); } }
-    } else for (int i = 0; i < CANAIS && !sair; i++) if (canais[i].ativo && canais[i].enc && codificarCanal(&canais[i], i, vf, fq, saida, capt) < 0) sair = 1;
+    } else for (int i = 0; i < CANAIS && !sair; i++) if (canais[i].ativo && canais[i].enc) { // (1.0.26) o mesmo ritmo do codificarCanal, pelo codificarNoFio (que tenta o próprio antes)
+      Canal *c = &canais[i]; c->acc += c->fpsC; if (c->acc < fps) continue; c->acc -= fps;
+      if (codificarNoFio(c, i, vf, fq, saida, capt) < 0) sair = 1;
+    }
     av_frame_free(&vf);
   }
   if (laco) { pw_thread_loop_lock(laco); if (fluxo) pw_stream_disconnect(fluxo); pw_thread_loop_unlock(laco); pw_thread_loop_stop(laco); }
   fecharPortal();
   if (paralelo) desligarFios();
-  for (int i = 0; i < CANAIS; i++) fecharCanal(&canais[i]);
+  for (int i = 0; i < CANAIS; i++) { vaSoltarCanal(i); fecharCanal(&canais[i]); }
   av_buffer_unref(&rgb);
   av_buffer_unref(&vaDev);
   av_frame_free(&fq); av_packet_free(&saida);

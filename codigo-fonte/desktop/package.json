@@ -1,6 +1,6 @@
 {
   "name": "aero-stream",
-  "version": "1.0.25-beta",
+  "version": "1.0.26-beta",
   "description": "Aero - transmita sua tela, jogue e converse com os amigos",
   "author": {
     "name": "Ryan Victtor",
@@ -48,6 +48,7 @@
       "ponte-rpc.js",
       "ouvindo.js",
       "celmic.js",
+      "porta-roteador.js",
       "celmic-pagina/**/*",
       "nativo.js",
       "vaapi.js",

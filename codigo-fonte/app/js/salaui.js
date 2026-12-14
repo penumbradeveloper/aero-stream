@@ -111,6 +111,10 @@
     // (0.7.8) tela preta e controle mudo: a cada segundo confere se quem está no ar tem imagem aqui e se o canal do controle está aberto. Tudo do
     // lado de quem assiste: pede um quadro inteiro (só para esta pessoa), religa o vídeo e, por último, refaz só esta conexão.
     const semTela = {}; let pretoS = 0, dcS = 0;
+    // (1.0.26) quem transmite minimizou a janela (Windows): o aviso por cima da imagem parada, em vez de parecer travado
+    const avisoMin = h('div', { class: 'aviso-minimizada', hidden: true, role: 'status' }, T('A janela transmitida está minimizada', 'The shared window is minimized'));
+    const pintarMin = () => { const p = principalAtual(); avisoMin.hidden = !(p && p.peerId && !video.hidden && S.minimizada && S.minimizada(p.peerId)); };
+    offs.push(A.evt.on('sala:telaMin', pintarMin));
     const tImagem = setInterval(() => {
       if (!S.admitido || S.status !== 'ativa') return;
       const comTela = new Set(vistas().map((x) => x.peerId));
@@ -129,6 +133,7 @@
       } else pretoS = 0;
       const c = S.meuCtl();
       dcS = c && c.st !== 'pedindo' && !S.dcAberto(c.dono) ? dcS + 1 : 0;
+      pintarMin();
       if (dcS >= 4) { dcS = 0; S.reatar(c.dono, true); }
     }, 1000);
     offs.push(() => clearInterval(tImagem));
@@ -641,7 +646,7 @@
 
     const resize = () => cam.desenhar();
     addEventListener('resize', resize); video.addEventListener('loadedmetadata', resize); video.addEventListener('resize', resize);
-    const palco = h('div', { class: 'sala-palco' }, video, cam.el, vazio, minis, topo, pedidos, info, dicaLock, dicaSair, barra, puxador, aguardo);
+    const palco = h('div', { class: 'sala-palco' }, video, avisoMin, cam.el, vazio, minis, topo, pedidos, info, dicaLock, dicaSair, barra, puxador, aguardo);
     // controlando o PC do amigo: mexer o mouse no jogo não faz a barra pular na frente (ela aparece só encostando na borda de baixo)
     ['pointermove', 'pointerdown', 'touchstart'].forEach((ev) => palco.addEventListener(ev, (e) => { if (E.lock && !E.pausaLocal && !(e.clientY >= innerHeight - 30)) return; mostrarBarra(); }, { passive: true }));
     // recolhida: "puxar" a barra = mouse encostado na borda de baixo e ainda descendo

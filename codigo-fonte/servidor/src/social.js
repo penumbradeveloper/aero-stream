@@ -1276,7 +1276,7 @@ export class Social {
   // repassa a negociação (oferta, resposta, ICE, entrar/sair, microfone/câmera) só para quem está na conversa
   async sinal(a, m, tam) {
     if (!/^[dg][0-9a-f]{20}$/.test(String(m.cid || '')) || !/^[a-z0-9]{8,24}$/.test(String(m.id || ''))) return;
-    if (!m.dados || typeof m.dados !== 'object' || tam > 16000) return;
+    if (!m.dados || typeof m.dados !== 'object' || tam > 131072) return; // (1.0.26) era 16000: a oferta do modo jogo passava disso (veja hub.js)
     if (!this.hub.limitar('sinal:' + a.dev, 600, 60000)) return;
     const cv = await this.get('cv:' + m.cid);
     if (!cv || !cv.membros[a.conta] || cv.membros[a.conta].semChamada) return;

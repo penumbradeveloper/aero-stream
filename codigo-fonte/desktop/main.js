@@ -298,7 +298,13 @@ const versaoSO = (() => {
   } catch (_) { /* sem ícone */ }
   return '';
 })();
-handle('info', () => ({ maquina: os.hostname(), so: nomeSO, sov: versaoSO, versao: atualizador.versaoRodando(), portal: usaPortal, flagsId: idFlags, gpuModo: modoGpu, electron: process.versions.electron }));
+// (1.0.26) qual placa e qual driver: o teste único de qualidade (gpu.js) só é refeito quando um dos dois muda
+let placaId = null;
+const lerPlacaId = () => placaId || (placaId = app.getGPUInfo('basic').then((g) => {
+  const devs = (g && g.gpuDevice) || [], d = devs.find((x) => x.active) || devs[0];
+  return d ? [d.vendorId, d.deviceId, d.driverVersion || ''].join(':') : '';
+}).catch(() => ''));
+handle('info', async () => ({ maquina: os.hostname(), so: nomeSO, sov: versaoSO, versao: atualizador.versaoRodando(), portal: usaPortal, flagsId: idFlags, gpuModo: modoGpu, electron: process.versions.electron, placaId: await lerPlacaId() }));
 handle('ocioso', () => powerMonitor.getSystemIdleTime());
 handle('convite-inicial', () => { const s = conviteInicial; conviteInicial = null; return s; });
 // (1.0.0) skins: um arquivo .aer aberto pelo sistema (duplo clique, "Abrir com"). Só o caminho de um .aer de verdade, até 30 MB; quem confere
@@ -378,6 +384,12 @@ handle('celmic-responder', (id, sdp) => celMic.responder(String(id || ''), typeo
 handle('celmic-encerrar', () => celMic.encerrar());
 handle('celmic-desligar', () => celMic.desligar());
 app.on('will-quit', () => { try { celMic.desligar(); } catch (e) { /* ok */ } });
+// (1.0.26, transmissão nova, passo 5) a porta UDP de cada conexão da chamada aberta no roteador (UPnP/NAT-PMP/PCP): a conexão direta pega em
+// mais casas. Só a porta pedida, só para este PC (conferido lá dentro), 10 min renovados; tudo fechado ao sair
+const portaRoteador = require('./porta-roteador'); portaRoteador.usarLog(log);
+handle('porta-abrir', (porta, interno) => portaRoteador.abrir(porta, interno));
+handle('porta-fechar', (porta) => portaRoteador.fechar(porta));
+app.on('will-quit', () => { portaRoteador.fecharTudo().catch(() => {}); });
 // (0.6.9) a imagem de outro site (GIF do Klipy, anexo do Discord) que a página não pode ler (CORS): o app baixa e devolve os bytes. Só https,
 // só imagem e no máximo 25 MB
 handle('baixar-imagem', async (url) => {
@@ -915,8 +927,14 @@ handle('kms-iniciar', (o) => {
     aoPosicao: ({ x, y }) => { const ds = screen.getAllDisplays(); displayEscolhido = ds.find((d) => d.bounds.x === x && d.bounds.y === y) || ds.find((d) => x >= d.bounds.x && x < d.bounds.x + d.bounds.width && y >= d.bounds.y && y < d.bounds.y + d.bounds.height) || null; log('aero-core: monitor ' + (displayEscolhido ? displayEscolhido.id : 'principal')); } } : null;
   // (Aero Core em Rust) com o módulo, os quadros vão do processo auxiliar direto para a interface por esta porta (sem passar por aqui)
   const porta = () => { if (!janela || janela.isDestroyed()) return null; const { MessageChannelMain } = require('electron'); const c = new MessageChannelMain(); janela.webContents.postMessage('kms-porta', null, [c.port2]); return c.port1; };
-  return kms.iniciar({ fps: n(o && o.fps, 10, 240, 60), altura: n(o && o.altura, 360, 4320, 1080), kbps: n(o && o.kbps, 300, 150000, 4000), teste, core, porta: core ? porta : null },
-    (q) => paraJanela('kms-quadro', { c: q.chave, u: q.us, d: q.dados, k: q.canal }), (motivo) => paraJanela('kms-fim', String(motivo || '')));
+  // (1.0.26) Windows: a janela escolhida no seletor do Aero ("window:<HWND>:0") vai para o módulo (uma codificação só também no modo normal).
+  // O número vem da escolha guardada aqui, nunca da interface
+  const mJ = process.platform === 'win32' && o && o.janela && /^window:(\d+):/.exec(String(fonteEscolhida || ''));
+  if (o && o.janela && !mJ) return { ok: false, erro: 'sem janela escolhida' };
+  // (1.0.26) a janela transmitida minimizou/voltou (Windows): a interface avisa quem assiste
+  const aoAviso = (a) => paraJanela('kms-aviso', { minimizada: !!(a && a.minimizada) });
+  return kms.iniciar({ fps: n(o && o.fps, 10, 240, 60), altura: n(o && o.altura, 360, 4320, 1080), kbps: n(o && o.kbps, 300, 150000, 4000), teste, core, porta: core ? porta : null, aoAviso, ...(mJ ? { janela: mJ[1] } : {}) },
+    (q) => paraJanela('kms-quadro', { c: q.chave, u: q.us, d: q.dados, k: q.canal, l: q.camada | 0 }), (motivo) => paraJanela('kms-fim', String(motivo || '')));
 });
 handle('kms-parar', () => kms.parar());
 handle('core-estado', (forcar) => (kms.estadoCore ? kms.estadoCore(!!forcar) : { suportado: false }));

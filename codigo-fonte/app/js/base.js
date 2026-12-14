@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const A = (window.Aero = window.Aero || {});
-  A.versao = '1.0.25';
+  A.versao = '1.0.26';
   A.autor = 'Ryan Victtor';
 
   // ---------- plataforma ----------
@@ -88,10 +88,17 @@
 
   // ---------- log (para o relatório de diagnóstico) ----------
   const linhas = [];
+  // (1.0.26) IP ESCONDIDO: nenhum endereço entra no registro (ele vai no relatório de problemas). Um erro do navegador pode trazer um pedaço da
+  // negociação ou um caminho (ICE) com o IP de alguém: vira [IP]. IPv4 só com os 4 números até 255 (versões como 160.0.8195.19 ficam);
+  // IPv6 com "::" ou 5+ grupos (horas como 04:52:13 ficam)
+  const semIp = (t) => t
+    .replace(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, '[IP]')
+    .replace(/(?<![\w:])(?:[0-9a-f]{1,4}:){1,7}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4})*)?(?![\w:])|(?<![\w:])(?:[0-9a-f]{1,4}:){4,7}[0-9a-f]{1,4}(?![\w:])/gi, '[IP]');
+  A._semIp = semIp; // para os testes
   const guardar = (nivel, args) => {
     const txt = args.map((a) => (a instanceof Error ? a.stack || a.message : typeof a === 'object' ? (() => { try { return JSON.stringify(a); } catch (e) { return String(a); } })() : String(a))).join(' ');
     // (0.9.1) quebra de linha vinda de fora (nome, mensagem do servidor) não cria linha falsa no relatório
-    linhas.push(`${new Date().toISOString().slice(11, 23)} ${nivel} ${txt.replace(/[\r\n\u2028\u2029]+/g, ' ⏎ ').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')}`.slice(0, 600));
+    linhas.push(`${new Date().toISOString().slice(11, 23)} ${nivel} ${semIp(txt).replace(/[\r\n\u2028\u2029]+/g, ' ⏎ ').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')}`.slice(0, 600));
     if (linhas.length > 400) linhas.shift();
   };
   A.log = {
@@ -415,6 +422,27 @@
       };
       return codecs.map((c, i) => [c, i, chave(c)]).sort((a, b) => a[2][0] - b[2][0] || a[2][1] - b[2][1] || a[1] - b[1]).map((x) => x[0]);
     },
+    // (1.0.26) NEGOCIAÇÃO PEQUENA: o Chromium oferece ~17 formatos de vídeo (cada um com o seu de reenvio), e cada vídeo da conexão repetia a
+    // lista inteira: a negociação passava de 16 KB (o servidor publicado joga fora as maiores: era tela preta ao refazer a conexão com a tela
+    // ligada). Saem os que o Aero nunca usa: H.264 sem pacotes divididos (packetization-mode=0), o H.264 4:4:4 (f4), o VP9 4:4:4 (perfis 1 e
+    // 3), o AV1 4:4:4 (perfil 1) e o flexfec (o Aero usa o ulpfec/red). Quem tem uma versão antiga continua oferecendo tudo: a resposta só
+    // pode escolher o que os dois têm, e tudo o que fica aqui é o que já era escolhido
+    enxugar(codecs) {
+      const tira = (c) => { const m = (c.mimeType || '').toLowerCase(), f = c.sdpFmtpLine || '';
+        return (m === 'video/h264' && (/packetization-mode=0/.test(f) || !/packetization-mode=1/.test(f) || /profile-level-id=f4/i.test(f))) || (m === 'video/vp9' && /profile-id=[13]/.test(f)) || (m === 'video/av1' && /profile=[12]/.test(f)) || m === 'video/flexfec-03'; };
+      const fica = codecs.filter((c) => !tira(c));
+      return fica.some((c) => !/rtx|red|ulpfec/i.test(c.mimeType)) ? fica : codecs;
+    },
+    // a câmera (e qualquer vídeo sem preferência): a ordem de sempre do navegador (o VP8 primeiro), só sem os formatos que o Aero nunca usa
+    // nela: a câmera sempre saiu em VP8 (ou H.264, a de um iPhone); VP9 e AV1 só servem para a tela, que tem a lista dela (preferir)
+    enxugarTr(transceiver) {
+      try { if (transceiver && transceiver.setCodecPreferences && window.RTCRtpReceiver && RTCRtpReceiver.getCapabilities) { const l = A.codec.enxugar(RTCRtpReceiver.getCapabilities('video').codecs), sem = l.filter((c) => !/vp9|av1/i.test(c.mimeType)); transceiver.setCodecPreferences(sem.some((c) => /vp8|h264/i.test(c.mimeType)) ? sem : l); A.codec.marcados.add(transceiver); } } catch (e) { /* fica a lista inteira */ }
+    },
+    marcados: new WeakSet(), // os vídeos que já têm a sua lista (a da tela, a do modo jogo): o enxugarPc não mexe neles
+    // antes de cada oferta ou resposta: todo vídeo da conexão que ainda não tem lista (os que vieram do outro lado) ganha a enxuta
+    enxugarPc(pc) {
+      try { for (const t of pc.getTransceivers()) if (!t.stopped && t.currentDirection !== 'stopped' && t.receiver && t.receiver.track && t.receiver.track.kind === 'video' && !A.codec.marcados.has(t)) A.codec.enxugarTr(t); } catch (e) { /* ok */ }
+    },
     preferir(transceiver, opts) {
       try {
         if (!transceiver.setCodecPreferences || !window.RTCRtpSender || !RTCRtpSender.getCapabilities) return;
@@ -425,7 +453,7 @@
         }
         if (opts && opts.soBase) { const so = lista.filter((c) => { const d = A.codec.ler(c); return d.tipo === 'outro' || (d.tipo === 'h264' && d.perfil === 'base'); }); if (so.some((c) => c.mimeType === 'video/H264')) lista = so; } // (0.7.10) o H.264 mais simples: quase todo decodificador aceita
         if (opts && opts.semH264) { const sem = lista.filter((c) => A.codec.ler(c).tipo !== 'h264'); if (sem.length) lista = sem; } // (0.7.6) na chamada quem responde também prefere H.264: sai da lista
-        transceiver.setCodecPreferences(lista);
+        transceiver.setCodecPreferences(A.codec.enxugar(lista)); A.codec.marcados.add(transceiver);
       } catch (e) { A.log.aviso('codec', e); }
     },
     // (0.6.9) som com redundância (RED): cada pacote leva também uma cópia do anterior. Se um pacote se perde, o seguinte cobre o buraco na

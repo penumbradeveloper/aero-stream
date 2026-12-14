@@ -6565,3 +6565,24 @@ button.cx-recolhe > small { margin-left: auto; font-weight: 600; }
 [data-tema=escuro] .modal.ep-janela { background: rgba(14, 22, 32, .96); }
 :is([data-visual=lite], [data-desfui="0"], [data-transmitindo="1"], [data-celular="1"]) .modal.ep-janela { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--bg-2); }
 :is([data-visual=lite], [data-desfui="0"], [data-transmitindo="1"], [data-celular="1"])[data-tema=escuro] .modal.ep-janela { background: rgb(14, 22, 32); }
+
+/* (1.0.25) quem está assistindo a tela: fotos empilhadas no canto de baixo à esquerda; abrem para o lado com o mouse; nome e # em cima de cada uma */
+.cham-vendo { position: absolute; left: 14px; bottom: 14px; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 5px 10px 5px 8px; border-radius: 22px;
+  background: rgba(0,0,0,.45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); color: #fff; opacity: 1; transition: opacity .45s ease, padding .3s ease; }
+.cham-vendo[hidden] { display: none; }
+.cham-palco.quieto .cham-vendo:not(:hover) { opacity: 0; pointer-events: none; }
+.cham-vendo-ico { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; opacity: .9; }
+.cham-vendo-avs { display: flex; align-items: center; padding-left: 14px; }
+.cham-vendo-p { position: relative; margin-left: -14px; transition: margin-left .35s cubic-bezier(.2,.8,.2,1), transform .2s ease; }
+.cham-vendo-p .avatar { box-shadow: 0 0 0 2px rgba(0,0,0,.55); }
+.cham-vendo:hover .cham-vendo-avs { padding-left: 0; }
+.cham-vendo:hover .cham-vendo-p { margin-left: 6px; }
+.cham-vendo:hover .cham-vendo-p:first-child { margin-left: 0; }
+.cham-vendo-p:hover { transform: translateY(-2px) scale(1.08); z-index: 99 !important; }
+.cham-vendo-nome { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translate(-50%, 4px); white-space: nowrap; pointer-events: none; opacity: 0;
+  padding: 4px 9px; border-radius: 10px; background: rgba(0,0,0,.78); font-size: 12.5px; transition: opacity .18s ease, transform .18s ease; }
+.cham-vendo-nome small { margin-left: 4px; opacity: .7; }
+.cham-vendo:hover .cham-vendo-p:hover .cham-vendo-nome { opacity: 1; transform: translate(-50%, 0); }
+[data-anim=nenhuma] .cham-vendo-p, [data-anim=nenhuma] .cham-vendo-nome { transition: none; }
+/* (1.0.25) a barra de botões solta perto do lugar dela: mostra que vai grudar */
+.cham-barra.vai-grudar { box-shadow: 0 0 0 2px var(--destaque, #2d9ee0), 0 0 22px rgba(45,158,224,.55); }

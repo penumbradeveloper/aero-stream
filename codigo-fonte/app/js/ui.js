@@ -590,7 +590,7 @@
     if (!redimOn) { redimOn = true; addEventListener('resize', () => { for (const w of redims) { const g = w.deref(); if (g) { try { g(); } catch (e) { /* ok */ } } else redims.delete(w); } }); }
   };
   const lerPos = (k) => { try { return JSON.parse(A.store.ler('aero-pos:' + k, 'null')); } catch (e) { return null; } };
-  U.arrastar = (el, alca = el, { chave = '', quando = () => true, aoMover, fixar = false } = {}) => {
+  U.arrastar = (el, alca = el, { chave = '', quando = () => true, aoMover, fixar = false, grudar } = {}) => {
     let ini = null, moveu = false;
     // (0.7.2) a chave pode depender do estado (a janelinha e a pílula da chamada têm tamanhos diferentes: cada uma lembra o seu lugar)
     const k = () => (typeof chave === 'function' ? chave() : chave);
@@ -609,12 +609,17 @@
       if (!ini) return;
       if (!moveu) { if (Math.abs(e.clientX - ini.px) + Math.abs(e.clientY - ini.py) < 5) return; moveu = true; alca.setPointerCapture(e.pointerId); el.classList.add('arrastando'); if (fixar) { const r = el.getBoundingClientRect(); el.style.position = 'fixed'; el.style.width = r.width + 'px'; el.style.margin = '0'; el.style.zIndex = '60'; } }
       por(e.clientX - ini.dx, e.clientY - ini.dy); if (aoMover) aoMover(el.getBoundingClientRect());
+      if (grudar) { const vai = !!grudar(el.getBoundingClientRect()); if (vai !== el.classList.contains('vai-grudar')) { el.classList.toggle('vai-grudar', vai); if (vai) A.som.tocar('mirar'); } } // (1.0.25) perto do lugar dela: "pode grudar aqui"
     });
-    const solta = () => { if (!ini) return; ini = null; el.classList.remove('arrastando'); if (moveu && k()) { const r = el.getBoundingClientRect(); A.store.gravar('aero-pos:' + k(), JSON.stringify({ x: r.left / innerWidth, y: r.top / innerHeight })); } };
+    function voltar() { if (k()) A.store.gravar('aero-pos:' + k(), 'null'); ['left', 'top', 'right', 'bottom', 'transform', 'translate', ...(fixar ? ['position', 'width', 'margin', 'z-index'] : [])].forEach((p) => el.style.removeProperty(p)); }
+    const solta = () => { if (!ini) return; ini = null; el.classList.remove('arrastando');
+      if (grudar && moveu && el.classList.contains('vai-grudar')) { el.classList.remove('vai-grudar'); voltar(); A.som.tocar('grudar'); return; } // (1.0.25) soltou perto do lugar dela: gruda de volta
+      el.classList.remove('vai-grudar');
+      if (moveu && k()) { const r = el.getBoundingClientRect(); A.store.gravar('aero-pos:' + k(), JSON.stringify({ x: r.left / innerWidth, y: r.top / innerHeight })); } };
     alca.addEventListener('pointerup', solta); alca.addEventListener('pointercancel', solta);
     // o clique que vem logo depois de arrastar não conta (senão soltar a pílula da chamada abria a chamada)
     alca.addEventListener('click', (e) => { if (moveu) { e.stopPropagation(); e.preventDefault(); moveu = false; } }, true);
-    return { aplicarSalva, dentro, voltar: () => { if (k()) A.store.gravar('aero-pos:' + k(), 'null'); ['left', 'top', 'right', 'bottom', 'transform', 'translate', ...(fixar ? ['position', 'width', 'margin', 'z-index'] : [])].forEach((p) => el.style.removeProperty(p)); } };
+    return { aplicarSalva, dentro, voltar };
   };
   // redimensionar por um divisor: "eixo" x (largura) ou y (altura); "sinal" -1 quando o divisor fica do lado esquerdo/de cima
   U.redimensionar = (el, divisor, { eixo = 'y', min = 80, max = 800, chave = '', sinal = 1, prop } = {}) => {

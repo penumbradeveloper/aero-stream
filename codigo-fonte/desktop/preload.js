@@ -22,6 +22,14 @@ ipcRenderer.on('audio-pcm', (_e, dados) => {
 // (0.7.4) captura direta da placa (modo jogo no Linux): os quadros codificados chegam do processo principal
 const ouvKms = new Set(), fimKms = new Set();
 ipcRenderer.on('kms-quadro', (_e, q) => { for (const cb of ouvKms) { try { cb(q); } catch (e) { /* ok */ } } });
+// (Aero Core em Rust) com o módulo, os quadros chegam por uma porta direto do processo auxiliar (sem passar pelo processo principal)
+let portaKms = null;
+ipcRenderer.on('kms-porta', (e) => {
+  try { if (portaKms) portaKms.close(); } catch (er) { /* ok */ }
+  portaKms = e.ports && e.ports[0]; if (!portaKms) return;
+  portaKms.onmessage = (m) => { const q = m.data; for (const cb of ouvKms) { try { cb(q); } catch (er) { /* ok */ } } };
+  portaKms.start();
+});
 ipcRenderer.on('kms-fim', (_e, m) => { for (const cb of fimKms) { try { cb(String(m || '')); } catch (e) { /* ok */ } } });
 if (typeof window !== 'undefined') window.addEventListener('unload', () => ipcRenderer.send('kms-cmd', 'parar')); // a interface recarregou: a captura não fica rodando sozinha
 
@@ -103,6 +111,8 @@ contextBridge.exposeInMainWorld('aero', {
     instalar: () => chamar('kms-instalar'),
     desinstalar: () => chamar('kms-desinstalar'),
     iniciar: (o) => chamar('kms-iniciar', o || {}),
+    coreEstado: (forcar) => chamar('core-estado', !!forcar), // (Aero Core) tela/janela sem senha pelo seletor do sistema
+    corePreparar: () => chamar('core-preparar'),
     parar: () => chamar('kms-parar'),
     idr: (c) => ipcRenderer.send('kms-cmd', 'idr', c),
     taxa: (k, c) => ipcRenderer.send('kms-cmd', 'taxa', Number(k) || 0, c),

@@ -68,7 +68,9 @@
   const ajCam = () => ajOk(A.cfg.v.camAjuste);
   // (1.0.3) o seu anel de fala e a moldura da câmera vão junto (poucos bytes, e só quando o estado é mandado): trocar no perfil muda na hora
   const meuEx = () => { const eu = A.api && A.api.eu; if (!A.extras || !eu) return undefined; const e = A.extras.extrasDe(eu.codigo); return e.an || e.mc ? { an: e.an, mc: e.mc } : 0; };
-  const meuEstado = () => ({ ex: meuEx(), aj: ajCam(), mudo: ch.mudo, surdo: S().volume <= 0 ? 1 : undefined, cam: !!viva(ch.cam), tela: !!ch.tela, cel: !!A.plat.celular, modo: ch.modoTela, cor: corOk((A.cfg.v.entrada || {}).cor), ms: ch.meuMs || undefined, msDc: 1 }); // (1.0.0) msDc: o ms vai direto entre as pessoas (canal da chamada), sem passar pelo servidor
+  const meuEstado = () => ({ ex: meuEx(), aj: ajCam(), mudo: ch.mudo, surdo: S().volume <= 0 ? 1 : undefined, cam: !!viva(ch.cam), tela: !!ch.tela, cel: !!A.plat.celular, modo: ch.modoTela, cor: corOk((A.cfg.v.entrada || {}).cor), ms: ch.meuMs || undefined, msDc: 1, vendo: ch.tela ? quemVeMinha() : undefined }); // (1.0.0) msDc: o ms vai direto entre as pessoas (canal da chamada), sem passar pelo servidor
+  // (1.0.25) quem está vendo a minha tela agora (cada um avisa; veja sala.js "v"). Vai junto no estado para todos verem o indicador
+  const quemVeMinha = () => [...ch.pares.values()].filter((p) => p.pj && p.pj.vendo === true).map((p) => p.codigo);
   const corOk = (c) => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '');
   const avisarEstado = () => { sinal('*', '', { t: 'estado', ...meuEstado() }); };
 
@@ -438,6 +440,7 @@
     if (d.msDc) par.msDc = true;
     if (d.cel !== undefined) par.cel = !!d.cel;
     par.aj = ajOk(d.aj);
+    par.assistem = Array.isArray(d.vendo) ? d.vendo.filter((x) => typeof x === 'string' && x.length < 40).slice(0, 32) : null; // (1.0.25) quem vê a tela dessa pessoa
     par.mudo = !!d.mudo; par.surdo = !!d.surdo; par.cam = !!d.cam; par.tela = !!d.tela; if (par.tela && !par.telaDesde) par.telaDesde = Date.now(); if (!par.tela) par.telaDesde = 0; A.evt.emit('chamada:tela', par.tela);
     const eraJogo = par.modo === 'jogo';
     par.modo = d.modo === 'jogo' ? 'jogo' : 'tela'; par.cor = corOk(d.cor); sujarCtl();
@@ -1084,6 +1087,12 @@
   A.evt.on('sala:estado', () => { if (A.sala.ativa && minhaTela()) { pararTela(); A.ui.toast(T('Você entrou numa sala: a tela da chamada parou.', 'You joined a room: the call screen share stopped.')); } }); // (a transmissão do modo jogo é uma só)
   A.evt.on('chamada:kms-fim', () => { if (!minhaTela()) return; /* (1.0.21) a captura direta vale também no modo normal */ A.ui.toast(T('A captura direta da placa parou. A transmissão continua pela captura normal.', 'Direct GPU capture stopped. The stream continues with normal capture.'), { ms: 6000 }); reiniciarTela(); });
   A.evt.on('sala:fechada', () => { if (ch) garantirCtx(); });
+  // (1.0.25) quem assiste parou (ou voltou) de ver a minha tela: o SOM da tela também só vai para quem está vendo (a imagem é pausada em sala.js)
+  function somTelaPara(par) {
+    const sd = par.tr && par.tr.somTela && par.tr.somTela.sender; if (!sd) return;
+    try { const p = sd.getParameters(); if (!p.encodings || !p.encodings.length) return; const on = !(par.pj && par.pj.naoVe); if (p.encodings[0].active === on) return; p.encodings[0].active = on; sd.setParameters(p).catch(() => {}); } catch (_) { /* tenta na próxima */ }
+  }
+  A.evt.on('sala:vendo', ({ id }) => { if (!ch) return; for (const par of ch.pares.values()) if (par.pj && par.pj.id === id) somTelaPara(par); avisarEstado(); pintarTudo(); });
 
   // ----- quem assiste: pede, sai, pausa (a resposta vem na lista de quem compartilha) -----
   function mudouMeuCtl(novo) {
@@ -1914,6 +1923,25 @@
     }));
     U.popover(ancora, [lista], { largura: 290, titulo: T('Chamar para a chamada', 'Call into the call') });
   }
+  // (1.0.25) QUEM ESTÁ ASSISTINDO: no canto de baixo à esquerda da tela grande, as fotos de quem está vendo essa tela (somem com o resto dos
+  // controles quando o mouse para). Passando o mouse elas se abrem para o lado e, em cima de cada foto, aparecem o nome e a #
+  function pintarVendo(p) {
+    const ui = ch.ui, box = ui.vendo; if (!box) return;
+    let lista = null;
+    if (p && p.tipo === 'tela') lista = p.eu ? quemVeMinha() : ((ch.pares.get(p.chave) || {}).assistem || null);
+    const k = lista && lista.length ? lista.join(',') : '';
+    box.hidden = !k; if (box.dataset.k === k) return; box.dataset.k = k;
+    if (!k) { box.replaceChildren(); return; }
+    const meu = API.eu && API.eu.codigo;
+    const avs = h('div', { class: 'cham-vendo-avs' }, ...lista.map((cod, i) => {
+      const pe = cod === meu ? { ...(API.eu || {}), codigo: cod } : pessoaDe(cod);
+      const nome = cod === meu ? T('Você', 'You') : pe.nome || nomeDe(cod);
+      return h('span', { class: 'cham-vendo-p', estilo: { '--i': i, 'z-index': String(lista.length - i) } }, A.ui.avatar(pe, 28),
+        h('span', { class: 'cham-vendo-nome' }, h('b', {}, nome), pe.tag ? h('small', {}, '#' + pe.tag) : null));
+    }));
+    box.style.setProperty('--n', String(lista.length));
+    box.replaceChildren(h('span', { class: 'cham-vendo-ico', title: T('Assistindo', 'Watching') }, A.icone('olho', 15), h('b', {}, String(lista.length))), avs);
+  }
   function pintarTudo() {
     if (!ch || !ch.ui) return;
     const ui = ch.ui, n = ch.pares.size;
@@ -1978,6 +2006,7 @@
       ui.palcoNome.textContent = p.nome;
     } else ui.palcoVideo.srcObject = null;
     pintarCanto(p);
+    pintarVendo(p);
     pintarVideos();
     // chamando (antes de alguém atender): as bolhas de quem foi chamado
     ui.pessoas.querySelectorAll('.cham-tile.chamando').forEach((t) => { if (!ch.saindo || n) t.remove(); });
@@ -2117,7 +2146,8 @@
     const zb = (icone, titulo, f) => { const b = A.ui.btn('', { icone, tipo: 'sec', redondo: true, peq: true, titulo }); b.onclick = (e) => { e.stopPropagation(); f(); }; return b; };
     const palcoCtl = h('div', { class: 'cham-palco-ctl' }, h('span', { class: 'cham-zoom-grupo' }, zb('menos', T('Diminuir', 'Zoom out'), () => CH.zoom(1 / 1.25)), zoomTxt, zb('mais', T('Aumentar', 'Zoom in'), () => CH.zoom(1.25))), zb('expandir', T('Tela cheia', 'Fullscreen'), telaCheia), zb('fechar', T('Voltar ao normal', 'Back to normal'), () => { if (ch.foco) { ch.foco = null; ch.focoPessoa = false; zoomReset(); A.som.tocar('fechar'); pintarTudo(); } else { ch.semAuto = true; zoomReset(); pintarTudo(); } }));
     const canto = h('div', { class: 'cham-canto', hidden: true }); // (1.0.2) as câmeras no cantinho da tela grande
-    const palco = h('div', { class: 'cham-palco' }, palcoMidia, palcoNome, palcoCtl, canto);
+    const vendoBox = h('div', { class: 'cham-vendo', hidden: true }); // (1.0.25) quem está assistindo esta tela
+    const palco = h('div', { class: 'cham-palco' }, palcoMidia, palcoNome, palcoCtl, canto, vendoBox);
     // (1.0.2) arrastar câmeras e telas entre a fila de pessoas e o cantinho da tela grande (e mudar a ordem dentro do canto)
     const DND = 'application/x-aero-canto';
     let doCanto = '';
@@ -2369,7 +2399,9 @@
       h('div', { class: 'cham-grupo' }, par(bMic, setaMic), par(bSom, setaSom), bViva, h('i', { class: 'cham-div', 'aria-hidden': 'true' }), bCam ? par(bCam, setaCam) : null, bTela ? par(bTela, setaTela) : null, parCtl),
       bFim,
       h('div', { class: 'cham-grupo' }, bChat, A.integChamada ? A.integChamada(ch, rb) : null, h('i', { class: 'cham-div', 'aria-hidden': 'true' }), bSinal, bModo, bRecolher)); // (0.8.7) Música junto na chamada; (1.0.2) com mais de uma integração, o botão vira um + (integchamada.js)
-    const barraArr = A.ui.arrastar(barra, barra, { fixar: true, quando: () => ch && ch.modo === 'max' && !matchMedia('(max-width: 680px)').matches }); // (0.6.0) a barra de botões dá para arrastar
+    // (1.0.25) e gruda de volta no lugar dela (embaixo, no meio) quando é solta perto dele: antes, solta uma vez, ficava solta
+    const pertoDoLugar = (r) => { const c = (barra.parentNode === palco ? palco : el).getBoundingClientRect(); return r.bottom > c.bottom - 110 && Math.abs((r.left + r.right) / 2 - (c.left + c.right) / 2) < Math.max(160, c.width * 0.22); };
+    const barraArr = A.ui.arrastar(barra, barra, { fixar: true, grudar: pertoDoLugar, quando: () => ch && ch.modo === 'max' && !matchMedia('(max-width: 680px)').matches }); // (0.6.0) a barra de botões dá para arrastar
     // cabeçalho: nome da conversa e tempo; à direita, janelinha/maximizar e minimizar
     const bMax = rb('expandir', T('Maximizar', 'Maximize'), () => CH.modo('max')); bMax.classList.add('so-pip');
     const bPip = rb('pip', T('Janelinha', 'Small window'), () => CH.modo('pip')); bPip.classList.add('so-max');
@@ -2393,7 +2425,7 @@
     if (A.extras && A.extras.pintarTelaChamada) A.extras.pintarTelaChamada(el); // (1.0.2) a cor, a imagem, as bolhas e os acessórios que você escolheu para a sua tela
     document.body.append(el);
     const roGrade = new ResizeObserver(() => pintarGrade()); roGrade.observe(pessoas); // (1.0.2) a grade de muita gente acompanha o tamanho da janela
-    ch.ui = { el, bChamar, arrJanela, pessoas, canto, cantoEls: new Map(), palco, palcoVideo, palcoNome, palcoAv, palcoMidia, zoomTxt, estado, miniAvs, bMic, bCam, bTela, bSom, bSinal, msEl, miniMic, euTile, euVideo, abrirChat, chatAberto: () => !chatBox.hidden, pintarCtl, limpar: () => { roGrade.disconnect(); offsCtl.forEach((f) => f()); camCur.limpar(); if (E.lock && nosso()) E.sairLock('fim'); document.removeEventListener('keydown', tecla); if (palco.classList.contains('cheio')) telaCheia(false); if (chatCx) chatCx.limpar(); } };
+    ch.ui = { el, bChamar, arrJanela, pessoas, canto, vendo: vendoBox, cantoEls: new Map(), palco, palcoVideo, palcoNome, palcoAv, palcoMidia, zoomTxt, estado, miniAvs, bMic, bCam, bTela, bSom, bSinal, msEl, miniMic, euTile, euVideo, abrirChat, chatAberto: () => !chatBox.hidden, pintarCtl, limpar: () => { roGrade.disconnect(); offsCtl.forEach((f) => f()); camCur.limpar(); if (E.lock && nosso()) E.sairLock('fim'); document.removeEventListener('keydown', tecla); if (palco.classList.contains('cheio')) telaCheia(false); if (chatCx) chatCx.limpar(); } };
     CH.ativa = ch; garantirCtx();
     for (const par of ch.pares.values()) pessoas.append(tilePar(par));
     CH.modo('max');

@@ -16,12 +16,21 @@ const PASTA = '/usr/local/lib/aero-stream';
 const BIN = PASTA + '/aero-kms';
 const FONTE = path.join(__dirname, 'aero-kms.c');
 const LIBS = ['libavfilter', 'libavcodec', 'libavutil', 'libdrm', 'egl', 'glesv2', 'gbm'];
+// (Aero Core, Fase 1) tela OU janela pelo seletor do sistema (portal + PipeWire), SEM senha: compilado na pasta do usuário e rodado sem permissão
+// especial (veja AERO-CORE.md e aero-core.c). Usa o aero-kms.c junto (mesmo caminho de conversão/codificação)
+const FONTE_CORE = path.join(__dirname, 'aero-core.c');
+// (Aero Core em Rust, Etapa 1) o módulo nativo e o processo auxiliar que o carrega (no app instalado o módulo fica fora do asar)
+// (1.0.25) o update automático leva os módulos dos dois sistemas (aero-core-linux.node / aero-core-win32.node); o instalador traz aero-core.node
+const MODULO = [`aero-core-${process.platform}.node`, 'aero-core.node'].map((n) => path.join(__dirname, n)).find((f) => fs.existsSync(f)) || path.join(__dirname, 'aero-core.node');
+const AUXILIAR = path.join(__dirname, 'core-auxiliar.js');
+const LIBS_CORE = [...LIBS, 'gio-2.0', 'gio-unix-2.0', 'libpipewire-0.3'];
 
 const sh = (cmd, args, opts = {}) => new Promise((resolve) => {
   execFile(cmd, args, { timeout: opts.timeout || 20000, maxBuffer: 8 << 20, env: { ...process.env, LC_ALL: 'C', LANG: 'C' }, ...opts }, (err, out, eo) => resolve({ ok: !err, out: String(out || ''), erro: String(eo || (err && err.message) || '') }));
 });
 const existe = (p) => { try { fs.accessSync(p); return true; } catch (e) { return false; } };
 const hashFonte = () => crypto.createHash('sha256').update(fs.readFileSync(FONTE)).digest('hex').slice(0, 16);
+const hashCore = () => crypto.createHash('sha256').update(fs.readFileSync(FONTE_CORE)).update(fs.readFileSync(FONTE)).digest('hex').slice(0, 16);
 
 // a placa que está mostrando a imagem: o /dev/dri/cardN com uma saída conectada
 function aparelho() {
@@ -53,7 +62,8 @@ function criarLeitor(aoQuadro) {
   };
 }
 
-function criarKms({ pastaDados, log = () => {} } = {}) {
+function criarKms({ pastaDados, log = () => {}, pastaPronta = process.resourcesPath ? path.join(process.resourcesPath, 'nativo') : null, modulo = MODULO,
+  forkAux = (script, args, o) => require('electron').utilityProcess.fork(script, args, o) } = {}) {
   let proc = null, cache = null;
 
   async function estado(forcar) {
@@ -76,6 +86,103 @@ function criarKms({ pastaDados, log = () => {} } = {}) {
     r.motivo = r.pronto ? 'ok' : !r.suportado ? 'faltando' : r.instalado ? 'desatualizado' : 'nao-instalado';
     cache = r;
     return r;
+  }
+
+  // (Aero Core) pronto = o programa desta versão já compilado na pasta do usuário. Sem senha em nenhum momento
+  // (Fase 2) o app do Linux já traz o aero-core compilado no CI (resources/nativo, com o FFmpeg embutido): vale se for da mesma versão do
+  // código (aero-core.hash) e se abrir neste PC (--sonda; falta de alguma biblioteca do sistema = não abre). Senão compila na pasta do usuário
+  const binCore = () => path.join(pastaDados, 'nativo', 'aero-core-' + hashCore());
+  let cacheCore = null, compilandoCore = null, prontoCore;
+  async function corePronto() {
+    if (prontoCore !== undefined) return prontoCore;
+    prontoCore = null;
+    if (!pastaPronta) return null;
+    const exe = path.join(pastaPronta, 'aero-core'), h = path.join(pastaPronta, 'aero-core.hash');
+    let hash = ''; try { hash = fs.readFileSync(h, 'utf8').trim(); } catch (e) { return null; }
+    if (!existe(exe)) return null;
+    if (hash !== hashCore()) { log('aero-core: o que veio no pacote é de outra versão do código; compila aqui'); return null; }
+    const r = await sh(exe, ['--sonda'], { timeout: 5000 });
+    if (r.ok && /^OK/m.test(r.out)) prontoCore = exe;
+    else log('aero-core: o que veio no pacote não abre neste PC (' + r.erro.trim().slice(0, 200) + '); compila aqui');
+    return prontoCore;
+  }
+  const exeCore = () => (cacheCore && cacheCore.exe) || binCore();
+  // (Etapa 1) o módulo Rust vem primeiro: roda num processo auxiliar do próprio app (nada de programa à parte) e os quadros vão direto para
+  // a interface. Vale se existir, for do mesmo código (hash) e carregar (testado num auxiliar à parte, uma vez). Senão: o pronto, ou compilar
+  let moduloOk;
+  function abrirAux() { return forkAux(AUXILIAR, [], { serviceName: 'Aero Core', stdio: 'ignore' }); }
+  async function moduloCore() {
+    if (moduloOk !== undefined) return moduloOk;
+    moduloOk = false;
+    if (!modulo || !existe(modulo)) return false;
+    let aux; try { aux = abrirAux(); } catch (e) { log('aero-core: sem processo auxiliar (' + e.message + ')'); return false; }
+    const r = await new Promise((res) => {
+      const t = setTimeout(() => res({ erro: 'sem resposta' }), 8000);
+      aux.on('message', (m) => { if (m && m.sonda) { clearTimeout(t); res(m.sonda); } });
+      aux.on('exit', (c) => { clearTimeout(t); res({ erro: 'saiu (' + c + ')' }); });
+      aux.postMessage({ sonda: true, modulo });
+    });
+    try { aux.kill(); } catch (e) { /* ok */ }
+    if (r.erro) log('aero-core: o módulo não carrega (' + r.erro + ')');
+    else if (r.hash !== hashCore()) log('aero-core: o módulo é de outra versão do código; usa o programa');
+    else { moduloOk = true; log('aero-core: ' + r.versao + ' no processo auxiliar'); }
+    return moduloOk;
+  }
+  // o processo auxiliar com cara de processo filho (stdin/stdout/stderr/exit), para o resto do iniciar() não mudar
+  function abrirModulo(args, porta) {
+    const { EventEmitter } = require('events');
+    const aux = abrirAux();
+    const p = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(), stderr: Object.assign(new EventEmitter(), { setEncoding: () => {} }),
+      stdin: { writable: true, write: (l) => { try { aux.postMessage({ cmd: String(l) }); } catch (e) { /* ok */ } }, end: () => { try { aux.postMessage({ parar: true }); } catch (e) { /* ok */ } }, on: () => {} },
+      kill: () => { try { aux.kill(); } catch (e) { /* ok */ } },
+    });
+    let saiu = false;
+    aux.on('message', (m) => {
+      if (!m) return;
+      if (typeof m.linha === 'string') p.stderr.emit('data', m.linha + '\n');
+      else if (m.pacote) p.stdout.emit('data', Buffer.from(m.pacote));
+      else if (m.primeiro) p.emit('primeiro');
+    });
+    aux.on('exit', (c) => { if (!saiu) { saiu = true; p.stdin.writable = false; p.emit('exit', c); } });
+    aux.postMessage({ iniciar: true, modulo, args }, porta ? [porta] : []);
+    return p;
+  }
+  async function estadoCore(forcar) {
+    if (process.platform !== 'linux') return { suportado: false, motivo: 'so-linux' };
+    if (cacheCore && !forcar) return cacheCore;
+    if (await moduloCore()) return (cacheCore = { suportado: true, pronto: true, faltando: [], doModulo: true });
+    const pronto = await corePronto();
+    if (pronto) return (cacheCore = { suportado: true, pronto: true, faltando: [], doPacote: true, exe: pronto });
+    const r = { suportado: false, pronto: false, faltando: [] };
+    if (!(await sh('sh', ['-c', 'command -v cc || command -v gcc'])).ok) r.faltando.push('gcc');
+    if (!(await sh('pkg-config', ['--exists', ...LIBS_CORE])).ok) r.faltando.push('bibliotecas');
+    r.suportado = !r.faltando.length;
+    r.pronto = r.suportado && existe(binCore());
+    cacheCore = r;
+    return r;
+  }
+  function prepararCore() {
+    if (compilandoCore) return compilandoCore;
+    compilandoCore = (async () => {
+      const e = await estadoCore(true);
+      if (e.pronto || !e.suportado) return e;
+      const pasta = path.join(pastaDados, 'nativo'); fs.mkdirSync(pasta, { recursive: true });
+      const saida = binCore(), flags = await sh('pkg-config', ['--cflags', '--libs', ...LIBS_CORE]);
+      if (!flags.ok) return { ...e, pronto: false, erro: 'pkg-config: ' + flags.erro.slice(0, 200) };
+      // a fonte fica dentro do asar (o cc não enxerga): copia as duas para uma pasta só nossa e compila de lá
+      const tmp = fs.mkdtempSync(path.join(pasta, 'fonte-'));
+      try {
+        fs.writeFileSync(path.join(tmp, 'aero-kms.c'), fs.readFileSync(FONTE)); fs.writeFileSync(path.join(tmp, 'aero-core.c'), fs.readFileSync(FONTE_CORE));
+        const r = await sh('cc', ['-O2', '-pthread', '-o', saida + '.novo', path.join(tmp, 'aero-core.c'), ...flags.out.trim().split(/\s+/)], { timeout: 180000 });
+        if (!r.ok) { log('aero-core: compilar ' + r.erro.slice(0, 400)); return { ...e, pronto: false, erro: 'compilar' }; }
+        fs.renameSync(saida + '.novo', saida);
+        for (const f of fs.readdirSync(pasta)) if (/^aero-core-[0-9a-f]{16}$/.test(f) && path.join(pasta, f) !== saida) try { fs.unlinkSync(path.join(pasta, f)); } catch (er) { /* ok */ } // as versões antigas
+      } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+      log('aero-core: pronto');
+      return estadoCore(true);
+    })().finally(() => { compilandoCore = null; });
+    return compilandoCore;
   }
 
   async function compilar() {
@@ -117,27 +224,38 @@ function criarKms({ pastaDados, log = () => {} } = {}) {
   }
 
   // liga a captura. aoQuadro({ chave, us, dados }); aoFim(motivo). Devolve quando o 1º quadro sai (ou falha em 4 s)
-  function iniciar({ fps = 60, altura = 1080, kbps = 4000, teste = false, binario } = {}, aoQuadro, aoFim) {
+  // core: { tipos (1 tela, 2 janela, 3 as duas), token, aoToken(t) } = Aero Core (o seletor do sistema na 1ª vez; com o token, a mesma escolha)
+  // porta(): (só o módulo) devolve uma porta cuja outra ponta já foi para a interface; os quadros vão por ela, sem passar por aqui
+  function iniciar({ fps = 60, altura = 1080, kbps = 4000, teste = false, binario, core = null, porta = null } = {}, aoQuadro, aoFim) {
     parar();
     return new Promise((resolve) => {
-      const exe = binario || BIN, dev = aparelho() || '/dev/dri/card0';
-      const args = teste ? ['--teste', '--fps', String(fps), '--altura', String(altura), '--kbps', String(kbps)] : ['--aparelho', dev, '--fps', String(fps), '--altura', String(altura), '--kbps', String(kbps)];
-      let p; try { p = spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return resolve({ ok: false, erro: e.message }); }
+      const exe = binario || (core ? exeCore() : BIN), dev = aparelho() || '/dev/dri/card0';
+      const comuns = ['--fps', String(fps), '--altura', String(altura), '--kbps', String(kbps)];
+      const render = () => { try { const r = fs.readdirSync('/dev/dri').filter((n) => /^renderD\d+$/.test(n)).sort()[0]; return r ? '/dev/dri/' + r : '/dev/dri/renderD128'; } catch (e) { return '/dev/dri/renderD128'; } };
+      const args = core ? ['--render', render(), '--tipos', String([1, 2, 3].includes(core.tipos) ? core.tipos : 3), ...(core.token && /^[\w-]{4,200}$/.test(core.token) ? ['--token', core.token] : []), ...comuns]
+        : teste ? ['--teste', ...comuns] : ['--aparelho', dev, ...comuns];
+      const pelaModulo = !!core && !binario && !!(cacheCore && cacheCore.doModulo);
+      let p; try { p = pelaModulo ? abrirModulo(args, porta ? porta() : null) : spawn(exe, args, { stdio: ['pipe', 'pipe', 'pipe'] }); } catch (e) { return resolve({ ok: false, erro: e.message }); }
       proc = p;
-      let respondeu = false, info = null, ultimoErro = '';
-      const t = setTimeout(() => { if (!respondeu) { respondeu = true; resolve({ ok: false, erro: ultimoErro || 'sem imagem em 4 s' }); parar(); } }, 4000);
-      const ler = criarLeitor((q) => {
-        if (!respondeu) { respondeu = true; clearTimeout(t); resolve({ ok: true, ...(info || {}) }); }
-        aoQuadro(q);
-      });
+      let respondeu = false, info = null, ultimoErro = '', tipoFonte = null;
+      // (Aero Core) sem token o seletor do sistema está aberto: a pessoa tem tempo para escolher (até 10 min); com token, 15 s
+      const espera = core ? (core.token ? 15000 : 600000) : 4000;
+      const t = setTimeout(() => { if (!respondeu) { respondeu = true; resolve({ ok: false, erro: ultimoErro || 'sem imagem em ' + espera / 1000 + ' s' }); parar(); } }, espera);
+      const primeiro = () => { if (!respondeu) { respondeu = true; clearTimeout(t); resolve({ ok: true, ...(info || {}), ...(tipoFonte ? { tipo: tipoFonte } : {}), ...(pelaModulo ? { modulo: true } : {}) }); } };
+      const ler = criarLeitor((q) => { primeiro(); aoQuadro(q); });
       p.stdout.on('data', ler);
+      p.on('primeiro', primeiro); // (módulo com porta) os quadros vão direto para a interface: só o aviso do primeiro passa por aqui
       let linhas = '';
       p.stderr.setEncoding('utf8');
       p.stderr.on('data', (d) => {
         linhas += d; let i;
         while ((i = linhas.indexOf('\n')) >= 0) {
           const l = linhas.slice(0, i).trim(); linhas = linhas.slice(i + 1);
-          if (l.startsWith('PRONTO ')) { const [, w, h, f] = l.split(' ').map(Number); info = { larg: w, alt: h, fps: f }; log('kms: captura direta ' + w + 'x' + h + ' ' + f + ' fps'); }
+          if (l.startsWith('PRONTO ')) { const [, w, h, f] = l.split(' ').map(Number); info = { larg: w, alt: h, fps: f, core: !!core }; log((core ? 'aero-core: ' : 'kms: captura direta ') + w + 'x' + h + ' ' + f + ' fps'); }
+          else if (l.startsWith('TIPO ')) tipoFonte = Number(l.slice(5)) === 2 ? 'janela' : 'tela';
+          else if (l.startsWith('POSICAO ')) { const [x, y, w, h] = l.slice(8).split(' ').map(Number); if ([x, y, w, h].every(Number.isFinite) && core && core.aoPosicao) try { core.aoPosicao({ x, y, w, h }); } catch (e) { /* ok */ } }
+          else if (l.startsWith('TOKEN ')) { if (core && core.aoToken) try { core.aoToken(l.slice(6).trim()); } catch (e) { /* ok */ } } // (não vai para o registro)
+          else if (l.startsWith('RITMO') || l.startsWith('FONTE ')) { if (l.startsWith('FONTE ')) log('aero-core: imagem ' + l.slice(6)); }
           else if (l.startsWith('ERRO ')) { ultimoErro = l.slice(5); log('kms: ' + ultimoErro); }
           else if (l.startsWith('CANAL ')) log('kms: canal ' + l.slice(6));
           else if (l && !l.startsWith('TAXA')) log('kms: ' + l.slice(0, 200));
@@ -163,7 +281,7 @@ function criarKms({ pastaDados, log = () => {} } = {}) {
     setTimeout(() => { try { p.kill('SIGKILL'); } catch (e) { /* ok */ } }, 1500).unref();
   }
   return {
-    estado, instalar, desinstalar, iniciar, parar,
+    estado, instalar, desinstalar, iniciar, parar, estadoCore, prepararCore,
     // (0.7.6) um codificador por pessoa ("canal", 0-7): sem canal, vale para todos (quadro inteiro) ou para o canal 0 (taxa)
     idr: (c) => mandar(canalOk(c) ? 'K ' + c : 'K'),
     taxa: (k, c) => mandar(canalOk(c) ? 'B ' + c + ' ' + Math.round(k) : 'B ' + Math.round(k)),

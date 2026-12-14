@@ -283,9 +283,14 @@
     } else if (d.tela) {
       // (0.7.9) o tamanho da tela de quem assiste: mandar mais do que ela mostra só pesa no PC dele, sem imagem melhor nenhuma
       const l = Number(d.tela.l) || 0, a = Number(d.tela.a) || 0; if (!(l >= 320 && a >= 240)) return;
-      if (peer.telaV && peer.telaV.l === l && peer.telaV.a === a && peer.telaV.c === !!d.tela.c) return;
-      peer.telaV = { l, a, c: !!d.tela.c }; A.log.info('tela de quem assiste', peer.id, l + 'x' + a);
+      // (1.0.25) v: 0 = não está vendo a minha tela agora (versões antigas não mandam: conta como vendo)
+      const vendo = d.tela.v !== 0, mudouV = peer.vendo !== vendo;
+      if (!mudouV && peer.telaV && peer.telaV.l === l && peer.telaV.a === a && peer.telaV.c === !!d.tela.c) return;
+      peer.telaV = { l, a, c: !!d.tela.c };
+      if (mudouV) { peer.vendo = vendo; peer.naoVe = !vendo; A.log.info(vendo ? 'passou a ver a minha tela:' : 'parou de ver a minha tela (pausada só para essa pessoa):', peer.id); emit('vendo', { id: peer.id, vendo }); }
+      else A.log.info('tela de quem assiste', peer.id, l + 'x' + a);
       aplicarQualidade(peer);
+      if (mudouV && vendo && S.local.kms && A.kms && A.kms.recomecar) for (const sd of peer.senders.values()) A.kms.recomecar(sd); // volta com um quadro inteiro
     } else if (d.verde) {
       atenderVerde(peer);
     } else if (d.qualidade) {
@@ -750,6 +755,21 @@
       stream = await A.kms.iniciar({ preset: S._kmsPedido }).catch((e) => { A.log.aviso('captura direta', e); return null; });
       if (stream) { const inf = A.kms.info() || {}; S.local.kms = true; S.local.superficie = 'monitor'; S.local.fonte = opts.fonte; S.local.protegida = false; S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0; A.log.info('captura direta no modo normal (tela inteira)'); }
     }
+    // (Aero Core, Fase 1) Linux: o aero-core abre o seletor do sistema (na 1ª vez; depois a escolha fica lembrada) e transmite a tela OU a
+    // janela escolhida, lendo a imagem direto da placa e codificando uma vez só (sem senha; veja desktop/captura/AERO-CORE.md). O jogo perde ~3%
+    // em vez de ~14% da captura direta KMS e cada pessoa não custa um codificador. Vale no modo JOGO (antes da captura direta KMS, que fica de
+    // reserva) e no normal com o seletor do sistema. Sem ele (não compilou, falhou), segue como antes; cancelar o seletor cancela o compartilhar
+    const corePode = async () => !stream && !opts.camera && desktop() && !opts.semKms && !S._semKms && A.kms && A.kms.coreDisponivel && (await A.kms.coreDisponivel());
+    const tentarCore = async () => {
+      S._kmsPedido = kmsPedido(opts.preset);
+      stream = await A.kms.iniciar({ preset: S._kmsPedido, core: { tipos: 3 } }).catch((e) => { A.log.aviso('aero-core', e); return null; });
+      if (stream) {
+        const inf = A.kms.info() || {};
+        S.local.kms = true; S.local.superficie = inf.tipo === 'janela' ? 'window' : 'monitor'; S.local.fonte = opts.fonte || null; S.local.protegida = false;
+        S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0;
+      } else if (A.kms.ultimoErro === 'cancelado') throw Object.assign(new Error('cancelado'), { name: 'NotAllowedError' });
+    };
+    if (opts.modo === 'jogo' && !(opts.fonte && opts.fonte.tipo === 'monitores') && (await corePode())) await tentarCore();
     if (!stream && !opts.camera && opts.modo === 'jogo' && !opts.semKms && !(opts.fonte && opts.fonte.tipo === 'monitores') && !S._semKms && A.kms && (await A.kms.disponivel())) {
       S._kmsPedido = kmsPedido(opts.preset);
       stream = await A.kms.iniciar({ preset: S._kmsPedido }).catch((e) => { A.log.aviso('captura direta', e); return null; });
@@ -759,6 +779,7 @@
         S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0;
       }
     }
+    if (opts.fonte && opts.fonte.portal && (await corePode())) await tentarCore();
     if (!stream) {
       stream = await capturarTela(opts);
       // (1.0.21) Linux com o seletor do sistema: só depois dele dá para saber que é a tela inteira. Aí passa para a captura direta (a do
@@ -1143,7 +1164,7 @@
         p.encodings[0].active = false; peer.religando = true;
         try { await sender.setParameters(p); } finally {
           // (0.7.2) religar SEMPRE (antes, se este passo falhasse, a tela ficava desligada para essa pessoa: "0×0 · 0 fps")
-          for (let n = 0; n < 3; n++) { try { const p2 = sender.getParameters(); if (p2.encodings && p2.encodings[0]) { p2.encodings[0].active = true; await sender.setParameters(p2); } break; } catch (e) { await new Promise((r) => setTimeout(r, 200)); } }
+          for (let n = 0; n < 3; n++) { try { const p2 = sender.getParameters(); if (p2.encodings && p2.encodings[0]) { p2.encodings[0].active = !peer.naoVe; await sender.setParameters(p2); } break; } catch (e) { await new Promise((r) => setTimeout(r, 200)); } }
           peer.religando = false;
         }
       } catch (e) { /* tenta no próximo pedido */ }
@@ -1163,11 +1184,11 @@
         if (!par.encodings || !par.encodings.length) par.encodings = [{}];
         const e = par.encodings[0];
         // (0.7.2) nunca deixa o vídeo desligado nem com valores que travam o codificador (taxa 0, escala inválida): era o "0×0 · 0 fps"
-        if (!peer.religando) e.active = true;
+        if (!peer.religando) e.active = !peer.naoVe; // (1.0.25) não está vendo: nada é codificado nem enviado para essa pessoa
         e.maxBitrate = Math.round(Math.max(0.3, Number(alvo.mbps) || 0.3) * 1e6);
         if (peer.ultimoAlvo !== alvo.mbps + '|' + alvo.alt + '|' + alvo.fps) { peer.ultimoAlvo = alvo.mbps + '|' + alvo.alt + '|' + alvo.fps; A.log.info('qualidade', peer.id, alvo.mbps + ' Mbps', alvo.alt + 'p', alvo.fps + ' fps', 'captura ' + (S.local.capLarg || '?') + 'x' + (S.local.capAlt || '?')); }
         if (A.kms && A.kms.ehTrilha(sender.track)) { // captura direta: o quadrinho só marca o ritmo; quem decide o tamanho é a placa
-          A.kms.ajustar(sender, { alt: alvo.alt, fps: alvo.fps }); // (0.7.6) o canal (codificador) dessa pessoa
+          A.kms.ajustar(sender, peer.naoVe ? { alt: 99999, fps: 999 } : { alt: alvo.alt, fps: alvo.fps }); // (0.7.6) o canal (codificador) dessa pessoa; (1.0.25) sem ver: junta no canal principal (nenhum codificador a mais)
           e.maxFramerate = Math.max(alvo.fps, 60) * 2; e.scaleResolutionDownBy = 1; e.priority = 'high'; e.networkPriority = 'high';
           // (0.7.14) sem a adaptação do WebRTC: com 'maintain-resolution' ele ia cortando o ritmo do quadrinho com o tempo (8 de 30 fps saindo,
           // com a placa entregando 30) e só voltava ao normal quando a pessoa saía e entrava. O tamanho e o fps de cada pessoa já são decididos
@@ -1326,8 +1347,9 @@
     peer.limpoN = atraso < 50 ? (peer.limpoN || 0) + 1 : 0;
     const antes = peer.freio || 1; let novo = antes;
     if (peer.atrasoN >= (atraso > 300 ? 1 : 2) && Date.now() - (peer.freouEm || 0) >= 2000) { novo = Math.max(0.3, antes * 0.7); peer.freouEm = Date.now(); peer.atrasoN = 0; }
-    else if (antes < 1 && peer.limpoN >= 3) { novo = Math.min(1, antes * 1.25); peer.limpoN = 0; } // (1.0.7) devolve em ~15 s (antes ~50 s)
+    else if (antes < 1 && peer.limpoN >= 2) { novo = Math.min(1, antes * 1.5); peer.limpoN = 0; } // (1.0.7) devolve em ~15 s (antes ~50 s); (1.0.25) em ~5 s
     if (novo === antes) return;
+    if (antes === 1 && peer.voltouBomEm && Date.now() - peer.voltouBomEm < 10000 && peer.bomKbps) { peer.bomKbps *= 0.8; peer.voltouBomEm = 0; } // (1.0.25) a volta foi alta demais: a próxima mira 20% abaixo
     if (antes === 1) A.log.info('fila na internet até', peer.id, rtt + ' ms (normal ' + Math.round(peer.rttBase) + ' ms): menos taxa só para essa pessoa');
     peer.freio = novo; aplicarQualidade(peer);
   }
@@ -1608,14 +1630,19 @@
             { const dp = window.devicePixelRatio || 1, lM = Math.round(Math.max(screen.width, screen.height) * dp), aM = Math.round(Math.min(screen.width, screen.height) * dp);
               const vis = tamVisto(peer), agora = Date.now();
               let l = lM, a = aM;
+              // (1.0.25) e se estou VENDO essa tela (em qualquer lugar: palco, janelinha, quadradinho, faixa do chat, tela cheia). Na chamada, quem
+              // transmite só codifica e manda (imagem e som da tela) para quem está vendo, como no Salinha. Fora da chamada (sala), sempre vendo
+              const naChamada = S.peersChamada.has(peer.id);
+              let vendo = true;
               if (vis && vis.achou) {
-                if (document.hidden || !(vis.a > 0)) { l = 640; a = 360; } // ninguém olhando: o mínimo, volta no próximo segundo quando aparecer
+                if (document.hidden || !(vis.a > 0)) { l = 640; a = 360; vendo = false; } // ninguém olhando: o mínimo, volta no próximo segundo quando aparecer
                 else { const alvoA = ESCADA_ALT.slice().reverse().find((x) => x >= vis.a * dp) || aM; a = Math.min(aM, alvoA); l = Math.min(lM, Math.max(640, Math.round((a * vis.l) / vis.a))); }
-              }
-              const tl = l + 'x' + a, maior = !peer.telaAvisada || a > (peer.telaAvisadaA || 0);
+              } else if (naChamada && peer.telaStream) { l = 640; a = 360; vendo = false; } // a tela dessa pessoa não aparece em lugar nenhum aqui
+              if (!naChamada) vendo = true;
+              const tl = l + 'x' + a + (vendo ? '' : '|0'), maior = !peer.telaAvisada || a > (peer.telaAvisadaA || 0) || (vendo && peer.telaAvisadaV === false);
               if (tl !== peer.telaCand) { peer.telaCand = tl; peer.telaCandEm = agora; }
               const firme = maior || agora - peer.telaCandEm >= 3000;
-              if ((peer.telaAvisada !== tl && firme) || agora - (peer.telaAvisadaEm || 0) > 30000) { peer.telaAvisada = tl; peer.telaAvisadaA = a; peer.telaAvisadaEm = agora; sinal(peer.id, { tela: { l, a, c: A.plat.celular ? 1 : 0 } }); } }
+              if ((peer.telaAvisada !== tl && firme) || agora - (peer.telaAvisadaEm || 0) > 30000) { peer.telaAvisada = tl; peer.telaAvisadaA = a; peer.telaAvisadaV = vendo; peer.telaAvisadaEm = agora; sinal(peer.id, { tela: { l, a, c: A.plat.celular ? 1 : 0, v: vendo ? 1 : 0 } }); } }
             peer.ult = { b: r.bytesReceived, t: r.timestamp };
           }
           if (r.type === 'outbound-rtp' && r.kind === 'video') envs.push(r);
@@ -1691,10 +1718,10 @@
               if (!(peer.bandaTeto > 0) ? congest : (Math.abs(s.banda - peer.bandaTeto) / peer.bandaTeto > 0.25 && Date.now() - (peer.bandaTetoEm || 0) > 5000 && (s.banda > peer.bandaTeto || congest))) { peer.bandaTeto = s.banda; peer.bandaTetoEm = Date.now(); aplicarQualidade(peer); }
               // (0.8.4) cada troca de tamanho refaz o codificador (um quadro inteiro, um engasgo). Subiu e caiu de novo em menos de 30 s: a próxima
               // subida espera o dobro (até 2 min), e volta ao normal depois de 3 min sem trocar. Antes ia de 432p a 804p e voltava a cada 15 s
-              if (Date.now() - (peer.trocouAlt || 0) > 180000) peer.bandaEspera = 12;
-              if (Date.now() - (peer.trocouAlt || 0) > 10000 && (peer.bandaMenor >= 6 || peer.bandaMaior >= (peer.bandaEspera || 12))) {
+              if (Date.now() - (peer.trocouAlt || 0) > 180000) peer.bandaEspera = 5; // (1.0.25) era 12
+              if (Date.now() - (peer.trocouAlt || 0) > 10000 && (peer.bandaMenor >= 6 || peer.bandaMaior >= (peer.bandaEspera || 5))) {
                 const desce = peer.bandaMenor >= 6;
-                if (desce && peer.subiuBandaEm && Date.now() - peer.subiuBandaEm < 30000) peer.bandaEspera = Math.min(120, (peer.bandaEspera || 12) * 2);
+                if (desce && peer.subiuBandaEm && Date.now() - peer.subiuBandaEm < 30000) peer.bandaEspera = Math.min(120, (peer.bandaEspera || 5) * 2);
                 if (!desce) peer.subiuBandaEm = Date.now();
                 const fpsNovo = desce ? fpsCabe : fpsCabe > fpsAtual ? fpsCabe : fpsAtual;
                 const nova = fpsNovo !== fpsAtual ? cabe : desce ? cabe : ESCADA_ALT.filter((a) => a > atual && a <= cabe).pop() || cabe;
@@ -1706,15 +1733,22 @@
               // depois o tamanho), sem esperar a estimativa (que fica baixa enquanto se manda pouco). Congestionou de novo: desce como antes, e a
               // espera para a próxima subida dobra (bandaEspera), então não fica indo e voltando
               if (congest) peer.livreDesde = 0; else if (!peer.livreDesde) peer.livreDesde = Date.now();
+              // (1.0.25) O NÍVEL BOM: a taxa que essa pessoa recebia sem fila nem perda (média dos últimos segundos limpos). Depois de um aperto, é para
+              // lá que a taxa volta de uma vez, e não do zero. Subir o limite de uma vez também faz o próprio WebRTC mandar uma rajada de teste
+              // (probing), e a estimativa da internet pula junto se ela aguentar. Tudo aqui, nos dois PCs: nada passa pelo servidor
+              if (!congest && (peer.freio || 1) === 1 && e.kbps > 300 && Date.now() - (peer.criadoEm || 0) > 10000) peer.bomKbps = peer.bomKbps ? peer.bomKbps * 0.9 + e.kbps * 0.1 : e.kbps;
               // (1.0.24) o teto de taxa sobe AOS POUCOS (x1,6 a cada 8 s sem congestionar). Antes ele saía de uma vez: de 1,5 para 12,4 Mbps num
               // instante, a fila enchia na hora e a qualidade despencava de novo (a tela "pixelada" que ia e voltava)
-              if (peer.livreDesde && peer.bandaTeto > 0 && Date.now() - peer.livreDesde > 8000 && Date.now() - (peer.bandaTetoEm || 0) > 8000) {
-                const novoTeto = Math.max(peer.bandaTeto * 1.6, 1500);
-                peer.bandaTeto = (novoTeto * 1.5) / 1000 >= 80 ? 0 : Math.round(novoTeto); peer.bandaTetoEm = Date.now(); peer.livreDesde = Date.now();
+              // (1.0.25) 2 s limpos: volta direto ao nível bom; depois, x1,6 a cada 3 s (antes x1,6 a cada 8 s, ~40 s até o máximo)
+              if (peer.livreDesde && peer.bandaTeto > 0 && Date.now() - peer.livreDesde > 2000 && Date.now() - (peer.bandaTetoEm || 0) > 3000) {
+                const bom = (peer.bomKbps || 0) / 1.5; // o teto vale x1,5 na taxa (veja alvoDe)
+                const novoTeto = Math.max(peer.bandaTeto * 1.6, 1500, bom);
+                if (bom > peer.bandaTeto * 1.6) peer.voltouBomEm = Date.now();
+                peer.bandaTeto = (novoTeto * 1.5) / 1000 >= 80 ? 0 : Math.round(novoTeto); peer.bandaTetoEm = Date.now();
                 A.log.info('internet livre até', peer.id, '-> teto ' + (peer.bandaTeto ? Math.round(peer.bandaTeto * 1.5) + ' kbps' : 'livre') + ' (subindo aos poucos)');
                 aplicarQualidade(peer);
               }
-              if (peer.livreDesde && Date.now() - peer.livreDesde > 20000 && Date.now() - (peer.trocouAlt || 0) > Math.max(20000, (peer.bandaEspera || 12) * 1000)
+              if (peer.livreDesde && Date.now() - peer.livreDesde > 4000 && Date.now() - (peer.trocouAlt || 0) > Math.max(4000, (peer.bandaEspera || 5) * 1000)
                 && (peer.altBanda || peer.bandaFps)) {
                 peer.livreDesde = Date.now();
                 if (peer.bandaFps) peer.bandaFps = 0;

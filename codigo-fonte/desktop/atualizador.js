@@ -68,7 +68,12 @@ function criarAtualizador({ app, log = () => {}, buscar = (u) => globalThis.fetc
     if (comparar(versaoElectron, i.electronMin || '0') < 0) return false; // precisa de um instalador novo
     const t = lerTent();
     if (t.versao === i.versao && t.n >= 2) { log('atualização ' + i.versao + ' não abriu 2 vezes: usando a versão instalada'); return false; }
-    gravarTent({ versao: i.versao, n: (t.versao === i.versao ? t.n || 0 : 0) + 1 });
+    // (1.0.25) só conta como tentativa a abertura que vai mostrar a janela. A cópia escondida que testa a placa (--aero-sonda) e a 2ª cópia
+    // (clicar no ícone com o app aberto: ela só traz a 1ª para a frente e fecha) nunca chegam ao "abriu" e contavam como falha: duas delas e
+    // a próxima abertura voltava sozinha para a versão antiga instalada. (Pedir a trava aqui é seguro: o main.js pede de novo e recebe true.)
+    const sonda = process.argv.some((a) => String(a).startsWith('--aero-sonda='));
+    const conta = !sonda && app.requestSingleInstanceLock();
+    if (conta) gravarTent({ versao: i.versao, n: (t.versao === i.versao ? t.n || 0 : 0) + 1 });
     globalThis.__aeroVersaoAtualizada = i.versao;
     try { require(path.join(atual(), 'desktop', 'main.js')); return true; }
     catch (e) { log('atualização ' + i.versao + ' falhou ao carregar: ' + e.message); delete globalThis.__aeroVersaoAtualizada; return false; }

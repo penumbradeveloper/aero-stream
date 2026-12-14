@@ -1,6 +1,6 @@
 {
   "name": "aero-stream",
-  "version": "1.0.24-beta",
+  "version": "1.0.25-beta",
   "description": "Aero - transmita sua tela, jogue e converse com os amigos",
   "author": {
     "name": "Ryan Victtor",
@@ -31,6 +31,9 @@
       "onlyLoadAppFromAsar": true,
       "grantFileProtocolExtraPrivileges": true
     },
+    "asarUnpack": [
+      "captura/aero-core.node"
+    ],
     "files": [
       "main.js",
       "preload.js",
@@ -118,6 +121,15 @@
         "deb"
       ],
       "category": "Network",
+      "extraResources": [
+        {
+          "from": "extra/nativo-linux",
+          "to": "nativo",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ],
       "artifactName": "AeroStream-Linux.${ext}",
       "desktop": {
         "entry": {

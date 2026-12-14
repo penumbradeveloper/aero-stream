@@ -29,3 +29,5 @@ desktop/extra/
 !chaves-privadas/
 !chaves-privadas/*
 __pycache__/
+desktop/captura/aero-core.node
+desktop/captura/aero-core-*.node

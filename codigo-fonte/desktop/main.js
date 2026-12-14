@@ -18,6 +18,7 @@ const vaapi = require('./vaapi');
 const { criarVce3 } = require('./vce3');
 const { criarKms } = require('./captura/kms');
 const { criarCapturaWindows } = require('./captura/windows');
+const { criarCoreWindows } = require('./captura/windows-core');
 const perfis = require('./perfis');
 
 // Cópia escondida do app só para testar uma combinação de opções da placa de vídeo (veja perfis.js e sonda.js)
@@ -141,7 +142,11 @@ if (modoGpu === 'forcar') app.commandLine.appendSwitch('disable-gpu-driver-bug-w
 // (1.0.9) DECODIFICAÇÃO pela placa ligada por padrão (sem a "cópia zero" no GL, veja perfis.js): sem ela, quem assiste a uma tela a 120 fps
 // decodificava pelo processador (FFmpeg) e um PC de processador mais lento não dava conta. Nunca em NVIDIA (borra a imagem, veja abaixo) e
 // nunca de novo nesta versão do Electron se o processo da GPU já caiu com ela ligada (volta sozinha para o processador)
-const decodRuim = (c) => !!(c.decodRuim && c.decodRuim.electron === process.versions.electron);
+// (1.0.25) vale só no mesmo jeito de desenhar a tela: no Wayland com o Mesa 26.3 o processo da GPU cai com OU sem decodificação, e a 1ª queda
+// (com ela ligada) a desligava para sempre; depois o app passava para o X11 sozinho (gpuX11), onde tudo funciona, e a decodificação ficava
+// desligada à toa. Pelo X11 ela é tentada de novo; se cair lá também, desliga de novo (anotado com x11)
+const pelaX11 = linux && sessaoWayland && (!!cfg.gpuX11 || process.argv.some((a) => /^--ozone-platform=x11$/.test(String(a))));
+const decodRuim = (c) => !!(c.decodRuim && c.decodRuim.electron === process.versions.electron && !!c.decodRuim.x11 === pelaX11);
 const decodLigada = linux && placaCodifica && !cfg.gpuNvidia && !decodRuim(cfg);
 const perfilPlaca = linux && placaCodifica ? perfis.montar(cfg.perfilPlaca || 'padrao', { decod: decodLigada }) : null;
 if (perfilPlaca) {
@@ -224,7 +229,7 @@ app.on('child-process-gone', (_e, d) => {
   // agora no meio da chamada) e esta queda não conta para tirar a placa da CODIFICAÇÃO
   if (perfilPlaca && perfilPlaca.decod && !decodJaDesligou) {
     decodJaDesligou = true;
-    const c = lerCfg(); c.decodRuim = { electron: process.versions.electron, t: Date.now(), motivo: String(d.reason) }; gravarCfg(c);
+    const c = lerCfg(); c.decodRuim = { electron: process.versions.electron, t: Date.now(), motivo: String(d.reason), x11: pelaX11 }; gravarCfg(c);
     console.log('[aero] decodificação pela placa desligada (o processo da GPU caiu com ela ligada); volta ao processador na próxima abertura');
     return;
   }
@@ -886,8 +891,16 @@ handle('vce3-desfazer', () => vce3.desfazer());
 // ---------- (0.7.4) captura direta da placa no Linux, modo jogo (veja captura/kms.js e captura/aero-kms.c); (0.7.8) e no Windows (captura/windows.js) ----------
 // Os quadros chegam já codificados (H.264 da placa, poucos KB cada) e vão para a interface, que só os empacota na conexão de sempre
 // (a tela escolhida, em pixels; a captura do Windows conta as telas na ordem do próprio sistema)
-const telaCaptura = () => { const r = regiaoDaTela(), ts = screen.getAllDisplays(), d = displayEscolhido || screen.getPrimaryDisplay(); return { larg: r.w, alt: r.h, saida: Math.max(0, ts.findIndex((x) => x.id === d.id)) }; };
-const kms = process.platform === 'win32' ? criarCapturaWindows({ pastaDados: app.getPath('userData'), log, tela: telaCaptura, aoProcesso: () => prioridadeGpu(true) }) : criarKms({ pastaDados: app.getPath('userData'), log });
+const telaCaptura = () => {
+  const r = regiaoDaTela(), ts = screen.getAllDisplays(), d = displayEscolhido || screen.getPrimaryDisplay(), b = d.bounds;
+  // (Aero Core no Windows) o meio do monitor escolhido em pixels de verdade: o módulo acha o monitor por esse ponto
+  let ponto = null; try { ponto = screen.dipToScreenPoint({ x: b.x + Math.floor(b.width / 2), y: b.y + Math.floor(b.height / 2) }); } catch (e) { /* fica o principal */ }
+  return { larg: r.w, alt: r.h, saida: Math.max(0, ts.findIndex((x) => x.id === d.id)), ponto };
+};
+// (Aero Core no Windows) o módulo em Rust primeiro; a captura direta de antes (ffmpeg) fica de reserva
+const kms = process.platform === 'win32'
+  ? criarCoreWindows({ reserva: criarCapturaWindows({ pastaDados: app.getPath('userData'), log, tela: telaCaptura, aoProcesso: () => prioridadeGpu(true) }), log, tela: telaCaptura, aoProcesso: () => prioridadeGpu(true) })
+  : criarKms({ pastaDados: app.getPath('userData'), log });
 const paraJanela = (canal, d) => { if (janela && !janela.isDestroyed()) janela.webContents.send(canal, d); };
 handle('kms-estado', (forcar) => kms.estado(!!forcar));
 handle('kms-instalar', () => kms.instalar());
@@ -895,10 +908,19 @@ handle('kms-desinstalar', () => kms.desinstalar());
 handle('kms-iniciar', (o) => {
   const n = (v, a, b, d) => { v = Number(v); return Number.isFinite(v) ? Math.min(b, Math.max(a, Math.round(v))) : d; };
   const teste = !!process.env.AERO_KMS_TESTE && !!(o && o.teste); // a imagem de teste só existe para os testes automáticos
-  return kms.iniciar({ fps: n(o && o.fps, 10, 240, 60), altura: n(o && o.altura, 360, 4320, 1080), kbps: n(o && o.kbps, 300, 150000, 4000), teste },
+  // (Aero Core) tela/janela pelo seletor do sistema; a escolha fica lembrada pelo token (guardado aqui, nunca vai para a interface).
+  // "esquecer": abre o seletor de novo (a pessoa quer trocar o que mostra)
+  const core = linux && o && o.core ? { tipos: n(o.core.tipos, 1, 3, 3), token: o.core.esquecer ? '' : String(lerCfg().coreToken || ''), aoToken: (t) => { const c = lerCfg(); if (c.coreToken !== t) { c.coreToken = t; gravarCfg(c); } },
+    // o portal disse onde fica a tela escolhida: o mouse de quem controla cai nesse monitor (sem isso, ia para o principal)
+    aoPosicao: ({ x, y }) => { const ds = screen.getAllDisplays(); displayEscolhido = ds.find((d) => d.bounds.x === x && d.bounds.y === y) || ds.find((d) => x >= d.bounds.x && x < d.bounds.x + d.bounds.width && y >= d.bounds.y && y < d.bounds.y + d.bounds.height) || null; log('aero-core: monitor ' + (displayEscolhido ? displayEscolhido.id : 'principal')); } } : null;
+  // (Aero Core em Rust) com o módulo, os quadros vão do processo auxiliar direto para a interface por esta porta (sem passar por aqui)
+  const porta = () => { if (!janela || janela.isDestroyed()) return null; const { MessageChannelMain } = require('electron'); const c = new MessageChannelMain(); janela.webContents.postMessage('kms-porta', null, [c.port2]); return c.port1; };
+  return kms.iniciar({ fps: n(o && o.fps, 10, 240, 60), altura: n(o && o.altura, 360, 4320, 1080), kbps: n(o && o.kbps, 300, 150000, 4000), teste, core, porta: core ? porta : null },
     (q) => paraJanela('kms-quadro', { c: q.chave, u: q.us, d: q.dados, k: q.canal }), (motivo) => paraJanela('kms-fim', String(motivo || '')));
 });
 handle('kms-parar', () => kms.parar());
+handle('core-estado', (forcar) => (kms.estadoCore ? kms.estadoCore(!!forcar) : { suportado: false }));
+handle('core-preparar', () => (kms.prepararCore ? kms.prepararCore() : { suportado: false }));
 ipcMain.on('kms-cmd', (e, c, v, w) => {
   if (!confiavel(e)) return;
   if (c === 'idr') kms.idr(v); else if (c === 'taxa') kms.taxa(Number(v) || 0, w); else if (c === 'parar') kms.parar();

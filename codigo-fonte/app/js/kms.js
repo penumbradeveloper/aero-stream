@@ -55,6 +55,19 @@
     if (r.ok && !e.windows) A.ui.toast(A.T('Captura direta pronta.', 'Direct capture ready.'), { tipo: 'ok' });
   };
   if (window.aero && window.aero.kms) setTimeout(() => K.preparar().catch((x) => A.log.aviso('captura direta automática', x)), 8000);
+  // (Aero Core, Fase 1) tela OU janela pelo seletor do sistema, sem senha (veja desktop/captura/AERO-CORE.md). Compilado sozinho na pasta do
+  // usuário quando o app abre; usa a mesma trilha/transformação da captura direta
+  const pecas = () => typeof MediaStreamTrackGenerator === 'function' && typeof RTCRtpScriptTransform === 'function' && typeof VideoFrame === 'function';
+  K.coreDisponivel = async () => {
+    const n = nativo(); if (!n || !n.coreEstado || !K.ligada() || !/Linux/i.test(navigator.userAgent) || !pecas()) return false;
+    try { return !!(await n.coreEstado(false)).pronto; } catch (e) { return false; }
+  };
+  K.prepararCore = async () => {
+    const n = nativo(); if (!n || !n.corePreparar || !K.ligada() || !/Linux/i.test(navigator.userAgent)) return;
+    const r = await n.corePreparar().catch((x) => ({ erro: x.message }));
+    if (r && !r.pronto) A.log.info('aero-core: ' + (r.suportado === false ? 'faltando ' + (r.faltando || []).join(', ') : r.erro || 'não ficou pronto'));
+  };
+  if (window.aero && window.aero.kms) setTimeout(() => K.prepararCore().catch((x) => A.log.aviso('aero-core', x)), 5000);
   // dá para usar AGORA? (Linux, app do PC, ligada nas configurações, programa instalado e o navegador com as peças necessárias)
   K.disponivel = async () => {
     if (!nativo() || !K.ligada() || !/Linux|Windows/i.test(navigator.userAgent)) return false;
@@ -201,8 +214,9 @@
   addEventListener('focus', () => { if (previa) { previa.esperando = true; pedirInteiro(canalPrevia()); } });
 
   // liga a captura direta e devolve um MediaStream com a trilha (ou null, e a transmissão usa a captura normal)
-  K.iniciar = async ({ preset } = {}, teste) => {
-    K.parar();
+  let comCore = null; // (Aero Core) a captura atual é do aero-core: a troca de resolução reabre ele com a mesma escolha (token)
+  K.iniciar = async ({ preset, core } = {}, teste) => {
+    K.parar(); comCore = core ? { tipos: core.tipos || 3 } : null;
     const n = nativo(); if (!n) return null;
     const p = preset || { alt: 1080, fps: 60 };
     try {
@@ -234,13 +248,14 @@
     // (0.7.6) enquanto liga, o "parou" é do programa ANTERIOR saindo (o app recarregou ou voltou para a sala e ligou de novo): antes esse aviso
     // derrubava o programa novo e a transmissão caía para a captura normal. Se o novo falhar, a resposta abaixo já diz
     ignorarFimAte = Infinity;
-    const r = await n.iniciar({ fps: p.fps || 60, altura: p.alt || 1080, kbps: 2000, teste: !!teste }).catch((e) => ({ ok: false, erro: e.message }));
+    const r = await n.iniciar({ fps: p.fps || 60, altura: p.alt || 1080, kbps: 2000, teste: !!teste, ...(core ? { core } : {}) }).catch((e) => ({ ok: false, erro: e.message }));
     ignorarFimAte = performance.now() + 500;
-    if (!r || !r.ok) { A.log.aviso('captura direta indisponível:', (r && r.erro) || '?'); K.parar(); return null; }
-    info = { larg: r.larg, alt: r.alt, fps: r.fps };
+    K.ultimoErro = (r && r.erro) || '';
+    if (!r || !r.ok) { A.log.aviso((core ? 'aero-core' : 'captura direta') + ' indisponível:', (r && r.erro) || '?'); K.parar(); return null; }
+    info = { larg: r.larg, alt: r.alt, fps: r.fps, core: !!core, tipo: r.tipo || 'tela' };
     // o canal 0 já nasce com o programa. Começa baixo: a estimativa de banda do WebRTC começa baixa e sobe em 1-3 s (acima dela, os quadros atrasam na fila)
     canais.set(0, { alt: base.alt, fps: base.fps, kbps: 2000, ultTaxa: 0, ultIdr: 0, idrT: 0, desde: performance.now(), q: 0, fpsMed: 0, lento: 0 });
-    A.log.info('captura direta da placa ligada: ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (KMS + VA-API, sem cópia)');
+    A.log.info(core ? 'aero-core ligado (' + info.tipo + '): ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (portal + PipeWire + VA-API, sem cópia)' : 'captura direta da placa ligada: ' + r.larg + 'x' + r.alt + ' ' + r.fps + ' fps (KMS + VA-API, sem cópia)');
     return new MediaStream([trilha]);
   };
 
@@ -250,11 +265,11 @@
     const n = nativo(); if (!trilha || !n) return false;
     ignorarFimAte = Infinity;
     const c0 = canais.get(0) || canais.values().next().value;
-    const r = await n.iniciar({ fps: fps || 60, altura: alt || 1080, kbps: (c0 && c0.kbps) || 2000 }).catch((e) => ({ ok: false, erro: e.message }));
+    const r = await n.iniciar({ fps: fps || 60, altura: alt || 1080, kbps: (c0 && c0.kbps) || 2000, ...(comCore ? { core: comCore } : {}) }).catch((e) => ({ ok: false, erro: e.message }));
     ignorarFimAte = performance.now() + 500;
     if (!trilha) return false;
     if (!r || !r.ok) { A.log.aviso('captura direta: não deu para trocar', (r && r.erro) || '?'); const t = trilha; A.evt.emit('kms:fim', { motivo: 'trocar', trilha: t }); K.parar(); return false; }
-    info = { larg: r.larg, alt: r.alt, fps: r.fps };
+    info = { larg: r.larg, alt: r.alt, fps: r.fps, core: !!comCore, tipo: r.tipo || (info && info.tipo) || 'tela' };
     // o programa recomeçou só com o canal 0 (no tamanho novo): todo mundo volta para ele, e a sala ajusta cada pessoa de novo (ajustar)
     base = { alt: alt || 1080, fps: fps || 60 }; orcamento = 0;
     for (const c of canais.values()) clearTimeout(c.idrT);
@@ -302,6 +317,7 @@
     canalDe.set(sender, entrar(base, null));
     pedirInteiro(canalDe.get(sender)); // quem chegou começa num quadro inteiro
   };
+  K.recomecar = (sender) => { const w = workers.get(sender); if (w) w.postMessage({ t: 'canal' }); }; // (1.0.25) o envio dessa pessoa voltou depois de pausado: espera um quadro inteiro
   K.soltarSender = (sender) => {
     const w = workers.get(sender); if (!w) return;
     w.terminate(); workers.delete(sender); K._ests.delete(sender); pedidoDe.delete(sender);

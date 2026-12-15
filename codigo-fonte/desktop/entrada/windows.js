@@ -33,6 +33,7 @@ function criarWindows({ pastaDados, pastaRecursos = '', log = () => {}, compilad
           while ((i = buf.indexOf('\n')) >= 0) {
             const linha = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
             if (linha === 'HOST') { aoHost(); continue; } // a pessoa deste computador mexeu no mouse/teclado de verdade
+            if (linha.startsWith('GANCHOS ')) { log('entrada: ganchos do teclado/mouse ' + (linha === 'GANCHOS 1' ? 'ligados (alguém controla este PC)' : 'desligados')); continue; }
             if (linha.startsWith('MIRA ')) { aoMira(linha === 'MIRA 1'); continue; } // um jogo escondeu/prendeu o cursor (ou soltou)
             if (terminou) continue;
             const m = linha.match(/^AERO (\d) (\d) (\d) (\S+)/);

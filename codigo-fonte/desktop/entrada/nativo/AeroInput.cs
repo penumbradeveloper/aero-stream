@@ -10,6 +10,7 @@
 //   px <slot>             remove o controle virtual
 //   r                     solta tudo
 // Primeira linha de saída: "AERO <mouse 0|1> <teclado 0|1> <gamepad 0|1> <motivo>".
+// "GANCHOS 1"/"GANCHOS 0": os ganchos de baixo nível foram ligados/desligados (só vai para o registro).
 // Depois: "HOST" (no máximo 10x/s) quando a pessoa NESTE computador mexe o mouse ou aperta uma tecla de verdade (ganchos de baixo
 // nível do Windows; o que este programa injeta vem marcado como "injetado" e não conta). O host sempre tem prioridade.
 // Argumento 1 (opcional): caminho do ViGEmClient.dll. Criado por Ryan Victtor.
@@ -234,6 +235,9 @@ static class AeroInput
     [DllImport("user32.dll")] static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool PeekMessage(out MSG msg, IntPtr hWnd, uint min, uint max, uint remover);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll")] static extern bool SetThreadPriority(IntPtr t, int prioridade);
+    static int avisoGanchos = -1; // (1.0.28) quem escreve é a VigiarSaida: a thread dos ganchos nunca pode esperar a saída
     [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr hwnd; public uint message; public IntPtr wParam; public IntPtr lParam; public uint time; public int x; public int y; }
     static GanchoProc ganchoMouse, ganchoTeclado; // guardados: o coletor de lixo não pode levar
     static readonly object travaSaida = new object();
@@ -258,6 +262,8 @@ static class AeroInput
         {
             Thread.Sleep(100);
             if (Interlocked.Exchange(ref hostMexeu, 0) == 1) lock (travaSaida) { try { Console.Out.WriteLine("HOST"); Console.Out.Flush(); } catch (Exception) { } }
+            int g = Interlocked.Exchange(ref avisoGanchos, -1);
+            if (g >= 0) lock (travaSaida) { try { Console.Out.WriteLine("GANCHOS " + g); Console.Out.Flush(); } catch (Exception) { } }
             // ninguém controla há 30 s: tira os ganchos (o próximo comando liga de novo)
             if (Volatile.Read(ref ganchosLigados) == 1 && unchecked(Environment.TickCount - Volatile.Read(ref ultimoComando)) > 30000
                 && Interlocked.CompareExchange(ref ganchosLigados, 0, 1) == 1) PostThreadMessage(idVigia, WM_DESLIGAR, IntPtr.Zero, IntPtr.Zero);
@@ -282,6 +288,10 @@ static class AeroInput
             return CallNextHookEx(IntPtr.Zero, n, w, l);
         };
         ganchoTeclado = (n, w, l) => { if (n >= 0 && ((long)w == 0x100 || (long)w == 0x104) && (Marshal.ReadInt32(l, 8) & 0x10) == 0) AvisarHost(); return CallNextHookEx(IntPtr.Zero, n, w, l); };
+        // (1.0.28) o Windows SEGURA cada tecla e cada clique do PC inteiro até esta thread responder. Com o jogo e a transmissão usando todos
+        // os núcleos (PC de 4 núcleos), ela esperava a vez e a tecla Windows, o Alt+Tab e as teclas soltas se perdiam (Alt "preso" fazia
+        // janelas irem para tela cheia). Ela só marca a hora e volta: na frente de tudo, ela nunca atrasa o teclado de ninguém
+        try { Thread.CurrentThread.Priority = ThreadPriority.Highest; SetThreadPriority(GetCurrentThread(), 15); } catch (Exception) { } // 15 = tempo crítico
         MSG msg;
         PeekMessage(out msg, IntPtr.Zero, 0, 0, 0); // cria a fila desta thread antes de alguém mandar WM_LIGAR
         idVigia = GetCurrentThreadId();
@@ -294,12 +304,14 @@ static class AeroInput
                 ultX = ultY = int.MinValue;
                 hMouse = SetWindowsHookEx(14, ganchoMouse, mod, 0);    // WH_MOUSE_LL
                 hTeclado = SetWindowsHookEx(13, ganchoTeclado, mod, 0); // WH_KEYBOARD_LL
+                Interlocked.Exchange(ref avisoGanchos, 1); // (1.0.28) para o registro: os ganchos só podem existir enquanto alguém controla este PC
             }
             else if (msg.message == WM_DESLIGAR && Volatile.Read(ref ganchosLigados) == 0)
             {
                 if (hMouse != IntPtr.Zero) UnhookWindowsHookEx(hMouse);
                 if (hTeclado != IntPtr.Zero) UnhookWindowsHookEx(hTeclado);
                 hMouse = hTeclado = IntPtr.Zero;
+                Interlocked.Exchange(ref avisoGanchos, 0);
             }
         }
     }

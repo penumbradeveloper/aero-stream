@@ -292,7 +292,8 @@
     // (0.6.8) compartilhando a tela: a película dos embeds para de se mexer
     // (0.7.1) parada, mas uma que mudou de tamanho (a imagem terminou de carregar, a janela mudou) é redesenhada uma vez: antes ficava com o
     // tamanho antigo, maior ou menor que a mídia
-    const ocio = U.ocioso && U.ocioso(), parada = ocio || document.documentElement.dataset.modal || document.documentElement.dataset.transmitindo === '1';
+    // (1.0.28) e com o Aero atrás do jogo: ninguém vê (antes continuavam a 30 quadros por segundo, redesenhando a janela inteira)
+    const ocio = U.ocioso && U.ocioso(), parada = ocio || document.documentElement.dataset.modal || document.documentElement.dataset.transmitindo === '1' || !A.naFrente();
     if (parada) {
       for (const p of peliculas) if (p.sujo && p.W && p.el.isConnected && p.visivel) desenharPelicula(p, ultimoTPel);
       if (!ocio) seguirPel(500); return;

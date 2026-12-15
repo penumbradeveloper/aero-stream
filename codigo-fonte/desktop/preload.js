@@ -43,6 +43,7 @@ contextBridge.exposeInMainWorld('aero', {
     aoMudar: (cb) => { const f = (_e, v) => { try { cb(!!v); } catch (e) { /* ok */ } }; ipcRenderer.on('ptt', f); return () => ipcRenderer.removeListener('ptt', f); },
   },
   moverMouse: (x, y) => ipcRenderer.send('pad-mouse', Number(x) || 0, Number(y) || 0), // (1.0.6) a bolinha do controle passa o mouse (hover) como o mouse de verdade
+  aoFocoJanela: (cb) => { ipcRenderer.on('janela-foco', (_e, v) => { try { cb(!!v); } catch (e) { /* ok */ } }); chamar('janela-foco').then((v) => { try { cb(!!v); } catch (e) { /* ok */ } }).catch(() => {}); }, // (1.0.28) o foco de verdade da janela
   aoEscDoJogo: (cb) => { ipcRenderer.on('esc-do-jogo', (_e, baixo) => cb(!!baixo)); },
   cofreLocal: { fechar: (t) => ipcRenderer.sendSync('cofre-local', 'f', String(t)), abrir: (t) => ipcRenderer.sendSync('cofre-local', 'a', String(t)) },
   info: () => chamar('info'),

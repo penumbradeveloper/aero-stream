@@ -746,11 +746,16 @@ handle('proteger-janela', async (on) => {
 // ---------- cursores de quem controla, POR CIMA de tudo (fora do app) ----------
 // Janela transparente do tamanho da tela compartilhada, sempre no topo, que deixa todo clique passar e fica escondida da transmissão
 // (quem assiste já vê os cursores desenhados no próprio Aero). Só existe enquanto há cursor para mostrar.
+const focoJanela = () => !!(janela && !janela.isDestroyed() && janela.isVisible() && !janela.isMinimized() && janela.isFocused());
+handle('janela-foco', () => focoJanela());
 let janelaCursores = null, cursoresVisiveis = false;
+// (1.0.28) Windows: uma janela "sempre no topo" do tamanho EXATO da tela faz o Windows achar que há um app em tela cheia: a barra de tarefas
+// some, a tecla Windows e o Alt+Tab param de aparecer por cima. 1 pixel a menos e ele não confunde (o cursor na última linha não faz falta)
+const areaCursores = (d) => (process.platform === 'win32' ? { ...d.bounds, height: Math.max(1, d.bounds.height - 1) } : d.bounds);
 function abrirCursores() {
   if (janelaCursores && !janelaCursores.isDestroyed()) return janelaCursores;
   const d = displayEscolhido || screen.getPrimaryDisplay();
-  janelaCursores = new BrowserWindow({ ...d.bounds, transparent: true, frame: false, resizable: false, movable: false, focusable: false, skipTaskbar: true, hasShadow: false, show: false, alwaysOnTop: true, fullscreenable: false, title: 'Aero Stream Cursores', backgroundColor: '#00000000',
+  janelaCursores = new BrowserWindow({ ...areaCursores(d), transparent: true, frame: false, resizable: false, movable: false, focusable: false, skipTaskbar: true, hasShadow: false, show: false, alwaysOnTop: true, fullscreenable: false, title: 'Aero Stream Cursores', backgroundColor: '#00000000',
     webPreferences: { preload: path.join(__dirname, 'cursores-preload.js'), contextIsolation: true, sandbox: !semSandbox, backgroundThrottling: false } });
   janelaCursores.setIgnoreMouseEvents(true);
   try { janelaCursores.setAlwaysOnTop(true, 'screen-saver'); janelaCursores.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (e) { /* ok */ }
@@ -764,7 +769,7 @@ function abrirCursores() {
 let fecharCursoresT = null;
 function esconderCursores() {
   if (!janelaCursores || janelaCursores.isDestroyed()) return;
-  if (cursoresVisiveis) { janelaCursores.hide(); cursoresVisiveis = false; }
+  if (cursoresVisiveis) { janelaCursores.hide(); cursoresVisiveis = false; log('cursores por cima da tela: escondidos'); }
   clearTimeout(fecharCursoresT);
   fecharCursoresT = setTimeout(() => { if (janelaCursores && !janelaCursores.isDestroyed() && !cursoresVisiveis) { try { janelaCursores.destroy(); } catch (e) { /* ok */ } } }, 60000);
 }
@@ -782,7 +787,7 @@ handle('cursores-globais', (lista) => {
   if (!l.length) { esconderCursores(); return; }
   clearTimeout(fecharCursoresT);
   const w = abrirCursores();
-  const mostrar = () => { if (!cursoresVisiveis && !w.isDestroyed()) { const d = displayEscolhido || screen.getPrimaryDisplay(); w.setBounds(d.bounds); w.showInactive(); cursoresVisiveis = true; if (!w.escondidaKwin) { w.escondidaKwin = true; setTimeout(() => kwinEsconder(true, 'Aero Stream Cursores').catch(() => {}), 300); } } if (!w.isDestroyed()) w.webContents.send('cursores', l); };
+  const mostrar = () => { if (!cursoresVisiveis && !w.isDestroyed()) { const d = displayEscolhido || screen.getPrimaryDisplay(); w.setBounds(areaCursores(d)); w.showInactive(); cursoresVisiveis = true; log('cursores por cima da tela: mostrando'); if (!w.escondidaKwin) { w.escondidaKwin = true; setTimeout(() => kwinEsconder(true, 'Aero Stream Cursores').catch(() => {}), 300); } } if (!w.isDestroyed()) w.webContents.send('cursores', l); };
   if (w.webContents.isLoading()) w.webContents.once('did-finish-load', mostrar); else mostrar();
 });
 
@@ -1238,6 +1243,10 @@ function criarJanela() {
     if (!bandeja || !escondidoNaBandeja || saindoDeVez) app.quit();
   });
   // fechar a janela: bandeja (continua recebendo chamadas e mensagens) ou fechar de vez, como a pessoa escolheu (ou pergunta)
+  // (1.0.28) o foco DE VERDADE da janela (quem diz é o sistema, não o navegador): atrás do Roblox, o Aero achava que estava na frente e
+  // continuava desenhando tudo (~1 núcleo e boa parte da placa), e o jogo travava. A página usa isto para parar os enfeites
+  const avisarFoco = () => { if (janela && !janela.isDestroyed()) { try { janela.webContents.send('janela-foco', focoJanela()); } catch (e) { /* ok */ } } };
+  for (const ev of ['focus', 'blur', 'hide', 'show', 'minimize', 'restore']) janela.on(ev, avisarFoco);
   janela.on('focus', escDoJogo); janela.on('blur', escDoJogo); janela.on('hide', escDoJogo); janela.on('minimize', escDoJogo); janela.webContents.on('render-process-gone', () => { teclasDoJogo = false; imersivoPedido = false; escDoJogo(); }); // (1.0.3) a página caiu: os atalhos do KDE voltam // o Esc só fica preso com o Aero em foco
   vigiarInterface(janela);
   janela.on('close', (e) => {

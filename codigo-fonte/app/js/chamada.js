@@ -233,6 +233,21 @@
     A.som.tocar('cham-entrei'); A.evt.emit('chamada:entrou', { cid: c.id }); // (0.7.0) o som de entrar
     setTimeout(vigiarSozinho, 15000);
   };
+  // (1.0.28) a minha chamada não tem ninguém ligado comigo (ninguém atendeu ou todo mundo caiu)
+  const semNinguem = (c) => ![...c.pares.values()].some((p) => p.pc && p.pc.connectionState === 'connected');
+  // (1.0.28) troca a minha chamada (morta) pela que está valendo no servidor nesta conversa, sem desligar nada no servidor (um "sair" da
+  // antiga tiraria este aparelho da nova: o servidor tem uma chamada só por conversa)
+  function juntarNaDoServidor(id, motivo) {
+    const c = ch; if (!c || !id || c.id === id || !/^[a-z0-9]{8,24}$/.test(String(id))) return;
+    A.log.info('chamada: ' + motivo + ' - entrando na chamada que está valendo');
+    pararToque(); if (tocando && tocando.cid === c.cid) fecharTocando();
+    for (const par of [...c.pares.values()]) removerPar(par, { semSom: true });
+    c.id = id; c.saindo = false; c.fila = []; c.filaSinal = [];
+    sinal('*', '', { t: 'entrar', ...meuEstado() });
+    avisarServidor('entrar', {}, c).then((r) => adotarId(c, r)).catch((x) => A.log.aviso('chamada: entrar na chamada do servidor', x && x.message));
+    A.evt.emit('chamada:entrou', { cid: c.cid }); A.evt.emit('talk:cham', { cid: c.cid });
+  }
+  CH._idVelho = () => { if (ch) ch.id = 'velho' + Math.random().toString(36).slice(2, 9); }; // (para os testes: a chamada fica dessincronizada)
   // (1.0.2) o servidor diz em qual chamada a pessoa entrou de verdade: se o app tinha um número velho (a chamada recomeçou enquanto a
   // faixa mostrava a antiga), passa a usar o certo e se apresenta de novo. Antes cada um ficava numa "chamada" e ninguém aparecia no meio
   function adotarId(c, r) {
@@ -304,6 +319,9 @@
   CH.ajustarToque = () => { if (!tocando) return; const p = document.querySelector('.tk-cham-palco[data-cid="' + tocando.cid + '"]:not([hidden])'); tocando.el.classList.toggle('escondida-no-chat', !!(p && p.getClientRects().length)); };
   A.evt.on('hub:chamada', (e) => {
     if ((ch && ch.id === e.id) || (tocando && tocando.id === e.id)) return;
+    // (1.0.28) estou numa chamada MORTA desta conversa (ninguém ligado comigo; o servidor já não a tem) e a outra pessoa ligou: entro na
+    // dela. Antes a ligação era ignorada aqui: não tocava, e cada um ficava sozinho na sua "chamada" até sair do app
+    if (ch && ch.cid === e.cid && semNinguem(ch)) { juntarNaDoServidor(e.id, 'a outra pessoa ligou'); return; }
     // (0.6.9) os dois ligaram ao mesmo tempo nesta conversa: não toca (o servidor junta as duas numa chamada só, e a resposta do "ligar" já
     // diz em qual entrar). Antes tocava por cima da própria chamada e a tela da chamada ficava bugada até trocar de conversa
     if (ch && ch.cid === e.cid) return;
@@ -1623,6 +1641,9 @@
       retomouEm = Date.now(); const c = ch; A.log.aviso('chamada: o servidor não tinha mais este aparelho na chamada; voltando');
       avisarServidor('entrar', { retomar: true }, c).then((r) => adotarId(c, r)).catch(() => {});
     }
+    // (1.0.28) a chamada que vale nesta conversa (a do servidor) tem OUTRO número e a minha não tem ninguém ligado: entro nela
+    if (ch && e && e.cid === ch.cid && e.cham && e.cham.id && e.cham.id !== ch.id && ch.pronto && !ch.avisando && semNinguem(ch)
+      && Array.isArray(e.cham.devs) && e.cham.devs.length) { juntarNaDoServidor(e.cham.id, 'o servidor tem outra chamada nesta conversa'); return; }
     if (!ch || !e || e.cid !== ch.cid || !e.cham || e.cham.id !== ch.id || !Array.isArray(e.cham.devs)) return;
     const devs = new Set(e.cham.devs);
     ch.outrosNoServidor = e.cham.devs.some((d) => d !== H.dev); // (1.0.27) alguém além de mim está na chamada (atendeu)

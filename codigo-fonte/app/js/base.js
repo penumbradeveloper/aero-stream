@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const A = (window.Aero = window.Aero || {});
-  A.versao = '1.0.27';
+  A.versao = '1.0.28';
   A.autor = 'Ryan Victtor';
 
   // ---------- plataforma ----------
@@ -184,12 +184,16 @@
   // (1.0.2) o Aero está na frente para o VISUAL (animações no ritmo do monitor)? O foco que o navegador informa às vezes vem errado (no
   // Wayland o app em uso aparecia "sem foco" e tudo ficava no ritmo econômico): conta também o evento de foco da janela e quem está
   // mexendo no app agora (mouse, teclado, rodinha nos últimos 10 s). O controle continua usando só A.focado (nunca comanda o jogo errado)
-  let focoEvt = null, ultInter = 0, frenteAnt = null, tFrente = 0;
-  A.naFrente = () => !document.hidden && (A.focado() || focoEvt === true || performance.now() - ultInter < 10000);
+  // (1.0.28) no app do PC, o foco da JANELA vem do sistema (focoSO): o do navegador podia continuar "com foco" com o Aero atrás do jogo
+  // (Roblox no KDE), e aí bolhas, GIFs e películas continuavam sendo desenhados sem ninguém ver. Mexer no app (2º monitor) continua valendo
+  let focoEvt = null, ultInter = 0, frenteAnt = null, tFrente = 0, focoSO = null;
+  A.naFrente = () => !document.hidden && (focoSO === true || performance.now() - ultInter < 10000 || (focoSO === null && (A.focado() || focoEvt === true)));
   const verFrente = () => { const f = A.naFrente(); if (f !== frenteAnt) { frenteAnt = f; A.evt.emit('frente', f); } };
   addEventListener('focus', () => { focoEvt = true; verFrente(); });
   addEventListener('blur', () => { focoEvt = false; verFrente(); });
   document.addEventListener('visibilitychange', verFrente);
+  A._focoJanela = (v) => { focoSO = !!v; if (!v) ultInter = -1e9; verFrente(); }; // (também usado nos testes)
+  if (window.aero && window.aero.aoFocoJanela) window.aero.aoFocoJanela(A._focoJanela);
   const mexeu = () => { const t = performance.now(); if (t - ultInter < 500 && frenteAnt) return; ultInter = t; verFrente(); clearTimeout(tFrente); tFrente = setTimeout(verFrente, 10100); };
   for (const ev of ['pointermove', 'pointerdown', 'keydown', 'wheel']) addEventListener(ev, mexeu, { capture: true, passive: true });
   let cfgV;

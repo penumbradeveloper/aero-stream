@@ -627,7 +627,9 @@
   // =====================================================================================
   const off = [];
   const pre = () => S.prefixo || 'sala:';
-  function zerar() { if (E.lock) E.sairLock('sala'); E.pos.clear(); E.cursores = new Map(); E.cursorHost = null; E.slots = [null, null, null, null]; miraHost = false; miraManual = null; E.mira = false; }
+  // (1.0.28) e apaga os cursores que estavam por cima da tela do PC (antes, trocar de sala para chamada deixava a camada aberta)
+  const limparGlobais = () => { if (window.aero && window.aero.cursoresGlobais && E._globAnt && E._globAnt !== '[]') { E._globAnt = '[]'; window.aero.cursoresGlobais([]).catch(() => {}); } };
+  function zerar() { limparGlobais(); if (E.lock) E.sairLock('sala'); E.pos.clear(); E.cursores = new Map(); E.cursorHost = null; E.slots = [null, null, null, null]; miraHost = false; miraManual = null; E.mira = false; }
   E.contexto = () => S;
   E.usar = (ctx) => {
     const novo = ctx || A.sala; if (novo === S) return;

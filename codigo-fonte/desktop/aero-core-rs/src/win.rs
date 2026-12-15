@@ -506,6 +506,7 @@ unsafe fn capturar(args: Vec<String>, cmds: Receiver<String>) -> windows::core::
   let mut canais: Vec<Option<Canal>> = (0..CANAIS).map(|_| None).collect();
   let mut pedidos: Vec<Option<(u32, u32, u32)>> = (0..CANAIS).map(|_| None).collect(); // canais pedidos que ainda não abriram (tamanho chega com a 1ª imagem)
   pedidos[0] = Some((altura, fps, kbps));
+  let ritmoFixo = std::env::var("AERO_CORE_RITMO_FIXO").map(|v| v != "0").unwrap_or(true);
   let mut pronto = false; let mut temImagem = false; let mut ultimaImagem = std::time::Instant::now(); let mut usUltimo = agoraUs();
   let mut codigo = 0;
   'laco: loop {
@@ -609,9 +610,14 @@ unsafe fn capturar(args: Vec<String>, cmds: Receiver<String>) -> windows::core::
       }
     }
     if !chegou {
-      if temImagem && ultimaImagem.elapsed().as_millis() >= 1000 {
-        // a tela parada não manda imagem nova: repete a última uma vez por segundo (quem entra no meio recebe imagem; a conexão não acha que caiu)
-        usUltimo += 1_000_000; ultimaImagem = std::time::Instant::now();
+      // (1.0.27) RITMO FIXO, como um monitor: o jogo desenhou menos quadros do que a pessoa escolheu (40 de 60) ou a tela está parada:
+      // repete a última imagem no ritmo do canal mais rápido (cada canal ainda pega só a vez dele). Quem assiste recebe sempre o fps
+      // escolhido; a imagem repetida sai quase de graça (tudo "igual ao anterior"). AERO_CORE_RITMO_FIXO=0: como antes (1 por segundo)
+      let maisRapido = canais.iter().flatten().map(|c| c.fps).max().unwrap_or(0).max(1) as u128;
+      let passo = if ritmoFixo { 1_000_000 / maisRapido } else { 1_000_000 };
+      let passou = ultimaImagem.elapsed().as_micros();
+      if temImagem && passou >= passo {
+        usUltimo += passou as u64; ultimaImagem = std::time::Instant::now();
       } else { continue; }
     }
     if !temImagem { continue; }

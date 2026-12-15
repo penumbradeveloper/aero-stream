@@ -82,6 +82,16 @@
     A.log.info('chamada: a internet voltou; anunciando de novo para todos (' + mortas + ' conexões mortas refeitas)');
     sinal('*', '', { t: 'entrar', ...meuEstado() });
     vigiarSozinho();
+    // (1.0.27) atendi, a internet caiu antes de ligar com ninguém e, quando voltou, não tem ninguém: quem ligou desistiu enquanto eu estava
+    // fora. Em vez de ficar sozinho numa chamada (e a pessoa ter que entrar de novo), toca de novo para ela, como o "Ligar"
+    const meu = ch, at = ch.atendeu;
+    if (at && !at.grupo && !ch.inicio && !ch.religou) meu.timers.push(setTimeout(() => {
+      if (ch !== meu || ch.inicio || [...ch.pares.values()].some((p) => p.pc.connectionState === 'connected') || ch.outrosNoServidor) return;
+      ch.religou = true; A.log.info('chamada: atendi sem internet e quem ligou já tinha saído; ligando de volta');
+      ch.saindo = true; pintarTudo(); tocar('chamada-saida', 2600);
+      avisarServidor('tocar', { video: at.video }).then((r) => { if (r && r.entrou && ch === meu) ch.id = r.entrou; }).catch(() => {});
+      meu.timers.push(setTimeout(() => { if (ch === meu && !ch.inicio && !ch.pares.size && !ch.outrosNoServidor) { A.ui.toast(T('Ninguém atendeu.', 'Nobody answered.')); CH.desligar(); } }, 45000));
+    }, 6000));
   }, 1200));
   const viva = (t) => (t && t.readyState === 'live' ? t : null);
   const minhas = () => ({ voz: viva(ch.mic), cam: viva(ch.cam), tela: ch.tela && !S().local.kms ? viva(ch.tela.getVideoTracks()[0]) : null, somTela: ch.tela ? viva(ch.tela.getAudioTracks()[0]) : null });
@@ -195,7 +205,10 @@
     if (canalVoz) { if (ch === meu) { A.som.tocar('cham-entrei'); vigiarSozinho(); } return; }
     // (1.0.8) só se ninguém atendeu MESMO: antes, se a conexão com quem atendeu estivesse caída na hora (internet oscilando), a chamada
     // inteira era desligada com "Ninguém atendeu" 45 s depois de ligar
-    ch.timers.push(setTimeout(() => { if (ch === meu && !ch.pares.size && !ch.inicio && !(ch.anunciados && ch.anunciados.size)) { A.ui.toast(T('Ninguém atendeu.', 'Nobody answered.')); CH.desligar(); } }, 45000));
+    // (1.0.27) ...nem se a outra pessoa já atendeu no servidor e só a conexão entre vocês ainda não ligou (a internet dela caiu ao atender):
+    // aí a chamada espera ela voltar (quem fica sozinho por 3 minutos sai, como sempre)
+    const desistir = () => { if (ch !== meu || ch.pares.size || ch.inicio || (ch.anunciados && ch.anunciados.size)) return; if (ch.outrosNoServidor) { ch.saindo = false; pararToque(); vigiarSozinho(); return; } A.ui.toast(T('Ninguém atendeu.', 'Nobody answered.')); CH.desligar(); };
+    ch.timers.push(setTimeout(desistir, 45000));
   };
   // entrar numa chamada que já está acontecendo (a faixa "Chamada em andamento — Entrar" do Aero Talk)
   CH.entrarNa = async (c, video = false, ligarSeAcabou = false) => {
@@ -346,11 +359,17 @@
     montarJanela();
     sinal('*', '', { t: 'entrar', ...meuEstado() });
     ch.pronto = true; ch.fila.splice(0).forEach(tratarSinal); // o que chegou enquanto o microfone abria
-    const meu = ch;
-    avisarServidor('entrar').then((r) => adotarId(meu, r)).catch((x) => {
+    const meu = ch; meu.atendeu = { cid: e.cid, grupo: !!e.grupo, video: !!video };
+    // (1.0.27) o "entrei" ao servidor SEMPRE chega: o adaptador de rede de quem atende pode cair justo nessa hora (alguns desligam ao entrar
+    // na call). Antes, sem internet na hora, ele ficava numa chamada que o servidor não conhecia; quem ligou dizia "Ninguém atendeu" e
+    // saía, e ele ficava sozinho. Agora tenta de novo (cada vez mais espaçado, por até 2 min) enquanto continuar nessa chamada
+    const ate = Date.now() + 120000; let n = 0;
+    const entrar = () => avisarServidor('entrar').then((r) => adotarId(meu, r)).catch((x) => {
       // (1.0.2) a chamada acabou enquanto tocava: em vez de ficar sozinho numa chamada que não existe, liga de volta
-      if (x && x.status === 409 && ch === meu) { encerrar(false); const c2 = conversa(e.cid); if (c2) { c2.cham = null; CH.ligar(c2, video); } }
+      if (x && x.status === 409 && ch === meu) { encerrar(false); const c2 = conversa(e.cid); if (c2) { c2.cham = null; CH.ligar(c2, video); } return; }
+      if (ch === meu && !meu.noServidor && !(x && x.status && x.status < 500 && x.status !== 429) && Date.now() < ate) { if (!n) A.log.aviso('chamada: o servidor não recebeu que atendi (sem internet?); tentando de novo'); meu.timers.push(setTimeout(entrar, Math.min(8000, 1000 * 2 ** Math.min(3, n++)))); }
     });
+    entrar();
     A.evt.emit('chamada:entrou', { cid: e.cid }); A.som.tocar('cham-entrei');
   }
   A.evt.on('hub:chamada-fim', (e) => { if (tocando && tocando.id === e.id) { fecharTocando(); A.ui.toast(T('Chamada perdida de ', 'Missed call from ') + (conversa(e.cid) ? A.talk.titulo(conversa(e.cid)) : '?')); } });
@@ -852,7 +871,7 @@
     const cx = navigator.connection; let tipoAnt = cx && cx.type;
     if (cx && cx.addEventListener) cx.addEventListener('change', () => { const tp = cx.type; if (!tp || tp === tipoAnt) return; tipoAnt = tp; setTimeout(redeMudou, 300); });
   } catch (_) { /* ok */ }
-  CH._recuperar = recuperar; CH._paresReais = () => (ch ? [...ch.pares.values()] : []); // para os testes
+  CH._recuperar = recuperar; CH._paresReais = () => (ch ? [...ch.pares.values()] : []); CH._removerPar = (p) => removerPar(p, { semSom: true }); CH._folgaVoz = folgaVoz; // para os testes
 
   // o som dos amigos vai pelo mesmo caminho da sala (volume geral, vozes, transmissões e saída escolhida)
   // (0.8.7) Música junto: tocar a música de uma conversa durante a chamada deixa a chamada muda SÓ para você (o ganho de cada pessoa
@@ -941,7 +960,23 @@
   // (1.0.17) FOLGA DA VOZ: num Wi-Fi que oscila, os pacotes chegam em rajadas; com a folga mínima de sempre o som "acaba" no buraco e o
   // navegador inventa um pedaço (a voz trava e volta). Vendo isso (mais de 2% do som inventado no último segundo), a folga da voz dessa pessoa
   // sobe aos poucos (até 0,25 s); com 15 s limpos ela volta a descer até o normal. Só para quem tem a rede ruim: os outros não ganham atraso
+  // (1.0.27) a folga que cada pessoa precisou (por código, neste aparelho; some sozinha depois de 14 dias)
+  const FOLGA_CHAVE = 'aero-folga-voz';
+  function folgasGuardadas() { try { const o = JSON.parse(localStorage.getItem(FOLGA_CHAVE) || '{}'); const lim = Date.now() - 14 * 864e5; for (const k of Object.keys(o)) if (!o[k] || o[k].t < lim) delete o[k]; return o; } catch (_) { return {}; } }
+  function lembrarFolga(codigo, ms) {
+    if (!codigo) return; const o = folgasGuardadas();
+    if (ms > 0) { if (o[codigo] && o[codigo].ms >= ms && Date.now() - o[codigo].t < 864e5) return; o[codigo] = { ms, t: Date.now() }; } else delete o[codigo];
+    try { localStorage.setItem(FOLGA_CHAVE, JSON.stringify(o)); } catch (_) { /* ok */ }
+  }
+  // começa com a folga lembrada (as trilhas de som dessa pessoa acabaram de chegar)
+  function folgaInicial(par) {
+    if (par.folgaIni || !(par.tr && par.tr.voz && par.tr.voz.receiver)) return; par.folgaIni = true; const g = folgasGuardadas()[par.codigo]; if (!g || !(g.ms > 0)) return;
+    par.folgaVoz = g.ms; par.picoVoz = g.ms * 2;
+    for (const papel of ['voz', 'somTela']) { const r = par.tr && par.tr[papel] && par.tr[papel].receiver; if (r) try { if ('jitterBufferTarget' in r) r.jitterBufferTarget = g.ms; } catch (_) { /* ok */ } }
+    A.log.info('chamada: a voz de', par.codigo, 'falhou na última chamada; começando com', g.ms, 'ms de folga');
+  }
   function folgaVoz(par, stats) {
+    folgaInicial(par);
     // (1.0.17) só a VOZ dessa pessoa (pelo mid), e só nos segundos em que chegou pacote: o som da tela parado (ela parou de compartilhar) ou
     // um microfone que não existe viram 100% de som "inventado" e, somados, prendiam a folga no máximo (0,25 s a mais de atraso na voz).
     // Segundo sem nenhum pacote é queda, não oscilação: disso cuida vozParada
@@ -951,12 +986,19 @@
     const a = par.vozAnt; par.vozAnt = { conc, tot, pac };
     if (!a || tot <= a.tot || pac <= a.pac) return;
     const taxa = (conc - a.conc) / (tot - a.tot), ant = par.folgaVoz || 0;
+    // (1.0.27) COM MEMÓRIA: o Wi-Fi ruim (adaptador USB, o Windows procurando redes) trava em rajadas a cada um ou dois minutos. A 1.0.17
+    // subia a folga, e 15 s depois já descia até zero: a próxima rajada cortava a voz de novo ("trava, volta, trava"). Agora a folga sobe
+    // mais rápido, só desce depois de 1 min limpo, e nunca abaixo de metade do pior momento dessa pessoa; a pessoa fica lembrada entre
+    // uma chamada e outra (começa já com a folga que precisou da última vez). Quem tem a internet boa continua sem atraso nenhum
+    const piso = Math.min(160, Math.round((par.picoVoz || 0) / 2 / 20) * 20);
     let nova = ant;
-    if (taxa > 0.02) { par.vozLimpo = 0; nova = Math.min(250, ant + 40); }
-    else if ((par.vozLimpo = (par.vozLimpo || 0) + 1) >= 15 && ant > 0) { par.vozLimpo = 0; nova = Math.max(0, ant - 40); }
+    if (taxa > 0.02) { par.vozLimpo = 0; nova = Math.min(300, ant + (taxa > 0.1 ? 100 : 60)); par.cortesVoz = (par.cortesVoz || 0) + 1; }
+    else if ((par.vozLimpo = (par.vozLimpo || 0) + 1) >= 60 && ant > piso) { par.vozLimpo = 30; nova = Math.max(piso, ant - 20); }
     if (nova === ant) return;
-    par.folgaVoz = nova;
-    if (nova && !ant) A.log.info('chamada: a voz de', par.codigo, 'está falhando; mais folga para ela');
+    par.folgaVoz = nova; par.picoVoz = Math.max(par.picoVoz || 0, nova);
+    lembrarFolga(par.codigo, Math.min(160, Math.round(par.picoVoz / 2 / 20) * 20));
+    if (nova && !ant) A.log.info('chamada: a voz de', par.codigo, 'está falhando (' + Math.round(taxa * 100) + '% do som tapado); mais folga para ela');
+    else if (nova > ant) A.log.info('chamada: a voz de', par.codigo, 'falhou de novo (' + Math.round(taxa * 100) + '%; ' + par.cortesVoz + 'ª vez); folga', nova, 'ms');
     for (const papel of ['voz', 'somTela']) {
       const r = par.tr && par.tr[papel] && par.tr[papel].receiver; if (!r) continue;
       try { if ('jitterBufferTarget' in r) r.jitterBufferTarget = nova || null; } catch (_) { /* navegador sem suporte */ }
@@ -1583,7 +1625,11 @@
     }
     if (!ch || !e || e.cid !== ch.cid || !e.cham || e.cham.id !== ch.id || !Array.isArray(e.cham.devs)) return;
     const devs = new Set(e.cham.devs);
-    for (const par of [...ch.pares.values()]) if (par.dev && !devs.has(par.dev) && Date.now() - (par.criado || 0) > 8000) { removerPar(par); vigiarSozinho(); }
+    ch.outrosNoServidor = e.cham.devs.some((d) => d !== H.dev); // (1.0.27) alguém além de mim está na chamada (atendeu)
+    // (1.0.27) quem está "reconectando" (a internet dele caiu) fica: o servidor o tira depois de 25 s sem sinal, mas a conexão entre vocês
+    // volta sozinha quando a internet dele voltar (a do adaptador de rede que cai ao entrar na call levava mais que isso). Antes ela era
+    // apagada aqui, e o que ele mandava ao voltar não achava mais nada deste lado: ele ficava sozinho na chamada até alguém sair e entrar
+    for (const par of [...ch.pares.values()]) if (par.dev && !devs.has(par.dev) && Date.now() - (par.criado || 0) > 8000 && !(par.caiuDesde && Date.now() - par.caiuDesde < 120000)) { removerPar(par); vigiarSozinho(); }
   });
   // (0.6.9) o app está fechando: avisa que saiu, para a tela e fecha as conexões na hora (os outros não ficam com a tela parada na frente)
   CH.saidaRapida = () => {

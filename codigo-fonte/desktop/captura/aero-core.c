@@ -471,6 +471,26 @@ static int codificarVa(Canal *c, int id, AVFrame *fq, int64_t capt) {
   return 1;
 }
 
+// (1.0.27) RITMO FIXO, como um monitor: o jogo desenhou menos quadros do que a pessoa escolheu (40 de 60, por exemplo) ou a tela está parada:
+// mesmo assim sai um quadro a cada 1/fps, repetindo a última imagem. Quem assiste recebe sempre o fps escolhido (a imagem anda no ritmo
+// do jogo, mas o vídeo não "engasga" de ritmo), e o app não confunde jogo lento com placa sem fôlego (antes juntava os canais à toa).
+// A repetição NÃO converte de novo: a placa só codifica a mesma imagem (quase tudo "igual ao anterior", poucos bytes). Só no codificador
+// próprio (aero-va.c); um canal que caiu no FFmpeg continua como antes. AERO_CORE_RITMO_FIXO=0 desliga
+static int ritmoFixo = 1;
+static int repetirVa(Canal *c, int id, int64_t capt) {
+  VaH264 *e = vaEnc[id]; AVFrame *f = vaSegura[id];
+  if (!usarVa || !e || !f || vaRecusado[id]) return 0;
+  if (c->kbps != c->kbpsAtual) { vaTaxa(e, c->kbps); c->kbpsAtual = c->kbps; fprintf(stderr, "TAXA %d %d\n", id, c->kbps); fflush(stderr); }
+  int idr = c->pedirIdr; c->pedirIdr = 0;
+  uint8_t *d = NULL; int tam = 0, cam = 0, ch = 0; int64_t hp = capt;
+  if (vaCodificar(e, (VASurfaceID)(uintptr_t)f->data[3], idr, capt, &d, &tam, &cam, &ch, &hp) < 0) {
+    vaSoltarCanal(id); vaRecusado[id] = 1; c->pedirIdr = 1;
+    fprintf(stderr, "CODIFICADOR ffmpeg (o proprio falhou)\n"); fflush(stderr); return 0;
+  }
+  if (tam && mandarVa(d, tam, ch, cam, hp, id) < 0) return -1;
+  return 1;
+}
+
 static int mandarTravado(AVPacket *pk, int64_t capt, int id) { pthread_mutex_lock(&travaSaida); int r = mandar(pk, capt, id); pthread_mutex_unlock(&travaSaida); return r; }
 // o mesmo do codificarCanal do aero-kms, sem a conta do ritmo (o laço principal já decidiu que o quadro é deste canal) e com a saída travada
 static int codificarNoFio(Canal *c, int id, AVFrame *vf, AVFrame *fq, AVPacket *saida, int64_t capt) {
@@ -697,7 +717,21 @@ static int rodarNvenc(void) {
     if (!algum) continue;
     Quadro q;
     int r = lerFonte(&q);
-    if (r == 1) { if (!pronto && agoraUs() - inicio > 10000000) { erro("a imagem não chegou", 0); codigo = 7; break; } continue; }
+    if (r == 1) {
+      if (!pronto && agoraUs() - inicio > 10000000) { erro("a imagem não chegou", 0); codigo = 7; break; }
+      if (pronto && ritmoFixo) { // (1.0.27) nada novo: a textura do canal ainda tem a última imagem; só codifica de novo, no ritmo
+        for (int i = 0; i < CANAIS && !sair; i++) {
+          Canal *c = &canais[i]; Nv *e = &nv[i];
+          if (!c->ativo || !e->enc || c->refazer) continue;
+          c->acc += c->fpsC; if (c->acc < fps) continue; c->acc -= fps;
+          int idr = c->pedirIdr; c->pedirIdr = 0;
+          int k = nvCodificar(e, i, idr, n, capt);
+          if (k == -1) sair = 1; else if (k == -2) { nvFechar(e); c->refazer = 1; }
+        }
+        n++;
+      }
+      continue;
+    }
     if (r < 0) { if (++falhas > fps * 3) { erro("não consegui ler a imagem", 0); codigo = 7; break; } continue; }
     if (q.w < 16 || q.h < 16) { soltarQuadro(&q); continue; } // janela minimizada: segura o último quadro
     if (q.w != usadoW || q.h != usadoH) { // tamanho novo (ou o primeiro): os canais são refeitos
@@ -780,6 +814,7 @@ int aero_core_main(int argc, char **argv) {
   lerModificadores();
   AVBufferRef *vaDev = NULL;
   // (1.0.26) NVIDIA: sem VA-API para codificar, vai pelo NVENC (se o driver tiver). AERO_CORE_NVENC=0 desliga; =1 força (para testar)
+  { const char *ev = getenv("AERO_CORE_RITMO_FIXO"); ritmoFixo = !(ev && ev[0] == '0'); }
   const char *evNv = getenv("AERO_CORE_NVENC");
   int r = evNv && evNv[0] == '1' ? -1 : av_hwdevice_ctx_create(&vaDev, AV_HWDEVICE_TYPE_VAAPI, render, NULL, 0);
   if (r < 0 && !(evNv && evNv[0] == '0') && nvAbrirBiblioteca() == 0) { av_buffer_unref(&vaDev); return rodarNvenc(); }
@@ -799,6 +834,7 @@ int aero_core_main(int argc, char **argv) {
   esperarPlaca = getenv("AERO_CORE_ESPERAR") != NULL;
   if (getenv("AERO_CORE_OPENGL")) direto = 0; // (para comparar)
   if (getenv("AERO_CORE_PARALELO")) paralelo = 1;
+  { const char *ev = getenv("AERO_CORE_RITMO_FIXO"); ritmoFixo = !(ev && ev[0] == '0'); }
   if (paralelo) ligarFios();
   const int ritmo = getenv("AERO_CORE_RITMO") != NULL; int64_t marcaRitmo = agoraUs(), chegaramAntes = 0, nAntes = 0;
 
@@ -820,7 +856,14 @@ int aero_core_main(int argc, char **argv) {
 
     Quadro q;
     r = lerFonte(&q);
-    if (r == 1) { if (!pronto && agoraUs() - inicio > 10000000) { erro("a imagem não chegou", 0); break; } continue; }
+    if (r == 1) {
+      if (!pronto && agoraUs() - inicio > 10000000) { erro("a imagem não chegou", 0); break; }
+      if (pronto && ritmoFixo && !paralelo) for (int i = 0; i < CANAIS && !sair; i++) if (canais[i].ativo && canais[i].enc) { // (1.0.27) nada novo: repete no ritmo
+        Canal *c = &canais[i]; c->acc += c->fpsC; if (c->acc < fps) continue; c->acc -= fps;
+        if (repetirVa(c, i, capt) < 0) sair = 1;
+      }
+      continue;
+    }
     if (r < 0) { if (++falhas > fps * 3) { erro("não consegui ler a imagem", 0); break; } continue; }
     if (q.w < 16 || q.h < 16) { soltarQuadro(&q); continue; } // janela minimizada: segura o último quadro
 

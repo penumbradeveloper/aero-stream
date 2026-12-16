@@ -762,7 +762,14 @@
     // Sem o módulo (não abriu, janela fechada), segue pela captura normal
     if (!stream && opts.modo !== 'jogo' && opts.fonte && opts.fonte.tipo === 'janela' && /Windows/i.test(navigator.userAgent) && (await kmsPode())) {
       S._kmsPedido = kmsPedido(opts.preset);
+      // (1.0.29) o app do PC precisa saber QUAL janela antes: antes isto só era avisado depois (na captura normal), então o módulo recebia
+      // "sem janela escolhida" (ou a janela da vez anterior) e tudo caía na captura do Chromium. No Windows 10 ela cria uma captura nova da
+      // janela a cada quadro, e o Windows 10 nunca solta essas capturas dentro do Explorer: em minutos o Menu Iniciar, a tecla Windows, o
+      // Alt+Tab e a bandeja paravam de responder até reiniciar o PC (bug do Windows 10, corrigido só no Windows 11 24H2). Pelo módulo do
+      // Aero é uma captura só, do começo ao fim
+      if (desktop() && opts.fonteId) await window.aero.escolherFonte(opts.fonteId);
       stream = await A.kms.iniciar({ preset: S._kmsPedido, janela: true }).catch((e) => { A.log.aviso('captura direta (janela)', e); return null; });
+      if (!stream) A.log.aviso('captura direta (janela) não abriu: a janela vai pela captura do Chromium; no Windows 10 isso deixa o Explorer lento com o tempo');
       if (stream) { const inf = A.kms.info() || {}; S.local.kms = true; S.local.superficie = 'window'; S.local.fonte = opts.fonte; S.local.protegida = false; S.local.capLarg = inf.larg || 0; S.local.capAlt = inf.alt || 0; A.log.info('captura direta no modo normal (janela, uma codificação só)'); }
     }
     // (Aero Core, Fase 1) Linux: o aero-core abre o seletor do sistema (na 1ª vez; depois a escolha fica lembrada) e transmite a tela OU a
@@ -876,7 +883,9 @@
   S.trocarFonte = async ({ fonteId, fonte }) => {
     const s = S.local.tela; if (!s) return;
     // a captura direta é sempre a tela inteira: escolher uma tela/janela passa para a captura normal (as conexões continuam)
-    if (S.local.kms) return reiniciarCompartilhar({ fonteId, fonte, semKms: true });
+    // (1.0.29) no Windows, uma JANELA vai pelo módulo do Aero (a captura de janela do Chromium trava o Explorer do Windows 10)
+    if (S.local.kms) return reiniciarCompartilhar({ fonteId, fonte, semKms: !(/Windows/i.test(navigator.userAgent) && fonte && fonte.tipo === 'janela') });
+    if (/Windows/i.test(navigator.userAgent) && fonte && fonte.tipo === 'janela' && A.kms) return reiniciarCompartilhar({ fonteId, fonte });
     const antigo = s.getVideoTracks()[0];
     const novoStream = await capturarTela({ fonteId, fonte, preset: S.local.preset, audio: false });
     const nv = novoStream.getVideoTracks()[0];
@@ -1578,14 +1587,16 @@
     try {
       const fonte = c.createMediaStreamSource(stream), medidor = c.createAnalyser(), x = S.porElemento ? somElemento(stream, tela) : null; // (1.0.10) Android: pelo elemento
       const gain = x ? x.gain : c.createGain();
-      medidor.fftSize = 512; fonte.connect(medidor); if (!x) { fonte.connect(gain); gain.connect(tela ? S.busTrans : S.busVoz); }
+      const porta = x ? null : c.createGain(); // (1.0.29) calar a voz de quem está mudo e mesmo assim manda som (chamada.js calarSeVazar)
+      medidor.fftSize = 512; fonte.connect(medidor); if (!x) { fonte.connect(gain); gain.connect(porta); porta.connect(tela ? S.busTrans : S.busVoz); }
       const chamariz = x ? x.el : new Audio(); if (!x) { chamariz.srcObject = stream; chamariz.muted = true; chamariz.play().catch(() => {}); } // o Chrome só solta o áudio remoto com um elemento consumindo
       const k = 'cod:' + codigo, vozes = A.cfg.v.audio.vozes || {};
       gain.gain.value = tela || !codigo || vozes[k] == null ? 1 : A.limitar(vozes[k], 0, 200) / 100;
       return {
         medidor, gain,
         volume: (v) => { if (v == null) return Math.round(gain.gain.value * 100); gain.gain.value = A.limitar(v, 0, 200) / 100; if (codigo && !tela) { A.cfg.v.audio.vozes = A.cfg.v.audio.vozes || {}; A.cfg.v.audio.vozes[k] = Math.round(v); A.cfg.salvar(); } },
-        parar: () => { try { fonte.disconnect(); gain.disconnect(); } catch (e) { /* ok */ } if (x) x.parar(); else chamariz.srcObject = null; },
+        calar: (on) => { if (porta) porta.gain.value = on ? 0 : 1; else if (x && x.el) x.el.muted = !!on; },
+        parar: () => { try { fonte.disconnect(); gain.disconnect(); if (porta) porta.disconnect(); } catch (e) { /* ok */ } if (x) x.parar(); else chamariz.srcObject = null; },
       };
     } catch (e) { A.log.aviso('audio externo', e); return null; }
   };
@@ -1825,7 +1836,9 @@
             Object.assign(s, { impl: 'KMS + VA-API (captura direta)', hw: true, w: ck.larg || inf.larg || 0, h: ck.alt || inf.alt || 0, captura: inf.fps || 0, canal: ck.id, alvoKbps: Math.max(env.targetBitrate ? Math.round(env.targetBitrate / 1000) : 0, Math.round(s.banda * 0.85)) }); // o alvo do WebRTC segue o que já se manda; a banda estimada diz até onde dá para subir
             if (s.alvoKbps && sdK) A.kms.taxaAlvo(s.alvoKbps, alvoDe(peer).mbps * 1000, sdK); // (0.7.6) a taxa do canal DESSA pessoa
             // (1.0.26, passo 2) a prova de aperto dessa pessoa (fila na internet dela ou perda do lado de lá): o ritmo SÓ dela desce (as camadas)
-            if (sdK && A.kms.aperto && peer.pc.connectionState === 'connected') A.kms.aperto(sdK, (peer.freio || 1) < 1 || !!(remoto && remoto.fractionLost > 0.02));
+            // (1.0.29) perda pequena NÃO é aperto: no Wi-Fi 2-4% de perda solta é normal (o WebRTC reenvia) e mandar menos quadros não muda nada
+            // nela. Com 2% a tela de quem joga no Wi-Fi caía para 15 quadros/s à toa. Aperto é fila (o freio) ou perda forte
+            if (sdK && A.kms.aperto && peer.pc.connectionState === 'connected') A.kms.aperto(sdK, (peer.freio || 1) < 1 || !!(remoto && remoto.fractionLost > 0.06));
             // (0.7.6) o Chromium às vezes começa o quadrinho na metade do ritmo (31 de 60 fps, comum depois de reiniciar a tela ou de a
             // conexão voltar) e só sai disso quando o codificador é reconfigurado: 3 s abaixo de 75% do canal, reconfigura (no máximo a cada 5 s)
             const fpsCanal = Math.min(ck.fps || inf.fps || 0, ck.fpsMed || 999);

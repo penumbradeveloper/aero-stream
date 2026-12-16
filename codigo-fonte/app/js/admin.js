@@ -97,7 +97,9 @@
     if (janela) { pintarAvisos(); return; }
     listaEl = h('div', { class: 'av-lista' }); contaEl = h('span', { class: 'peq suave' });
     janela = U.modal(T('Avisos da equipe', 'Team notices'), h('div', { class: 'col', estilo: { gap: '8px' } }, contaEl, listaEl),
-      { largura: 500, prioridade: true, classe: 'av-modal', acoes: [{ texto: T('Entendi', 'Got it'), valor: true }], aoFechar: fecharAvisos });
+      { largura: 500, prioridade: true, classe: 'av-modal', acoes: [{ texto: T('Entendi', 'Got it'), valor: true }], aoFechar: fecharAvisos,
+        // (1.0.29) um clique fora da janela sem querer fechava o aviso para sempre (antes de a pessoa ler): agora pergunta antes
+        antesFechar: (motivo) => motivo !== 'fora' || U.confirmar(T('Fechar os avisos? Eles não vão aparecer de novo.', 'Close the notices? They will not show up again.'), { sim: T('Fechar', 'Close'), nao: T('Continuar lendo', 'Keep reading'), prioridade: true }) });
     pintarAvisos();
   };
   ADM.verAvisos = async () => {

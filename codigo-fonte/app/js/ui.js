@@ -779,18 +779,18 @@
       setTimeout(() => { fundo.remove(); marcarModais(); aoFechar && aoFechar(valor); }, 260);
     };
     let perguntando = false;
-    const dispensar = async () => {
+    const dispensar = async (motivo) => {
       if (fechado || perguntando) return;
       if (!antesFechar) { fechar(); return; }
       perguntando = true; let r = true;
-      try { r = await antesFechar(); } catch (e) { r = true; }
+      try { r = await antesFechar(motivo); } catch (e) { r = true; }
       perguntando = false;
       if (r === false) return;
       fechar(r && typeof r === 'object' ? r.valor : undefined);
     };
     const tecla = (e) => { if (e.key === 'Escape' && !perguntando) { e.stopPropagation(); dispensar(); } };
     document.addEventListener('keydown', tecla, true); const sairEsc = U.pilhaEsc(() => dispensar());
-    fundo.addEventListener('pointerdown', (e) => { if (e.target === fundo) dispensar(); });
+    fundo.addEventListener('pointerdown', (e) => { if (e.target === fundo) dispensar('fora'); }); // (1.0.29) antesFechar sabe se foi um clique fora
     caixa.append(titulo ? h('div', { class: 'linha entre' }, h('h2', {}, titulo), U.btn('', { icone: 'fechar', tipo: 'sec', redondo: true, peq: true, titulo: A.T('Fechar', 'Close'), onclick: () => dispensar(), mudo: true })) : null, h('div', { class: 'col', estilo: { 'margin-top': titulo ? '14px' : '0' } }, conteudo),
       acoes.length ? h('div', { class: 'linha', estilo: { 'justify-content': 'flex-end', 'margin-top': '18px', 'flex-wrap': 'wrap' } }, acoes.map((a) => U.btn(a.texto, { tipo: a.tipo, icone: a.icone, onclick: () => (a.onclick ? a.onclick(fechar) : fechar(a.valor)) }))) : null);
     fundo.append(caixa); raiz.append(fundo); marcarModais();
@@ -799,8 +799,8 @@
     return { fechar, el: caixa };
   };
 
-  U.confirmar = (msg, { sim = A.T('Sim', 'Yes'), nao = A.T('Cancelar', 'Cancel'), perigo, titulo = null } = {}) => new Promise((ok) => {
-    U.modal(titulo, typeof msg === 'string' ? h('p', { estilo: { 'font-size': '17px', margin: '4px 0' } }, msg) : msg, {
+  U.confirmar = (msg, { sim = A.T('Sim', 'Yes'), nao = A.T('Cancelar', 'Cancel'), perigo, titulo = null, prioridade = false } = {}) => new Promise((ok) => {
+    U.modal(titulo, typeof msg === 'string' ? h('p', { estilo: { 'font-size': '17px', margin: '4px 0' } }, msg) : msg, { prioridade, // (1.0.29) por cima de uma janela com prioridade
       acoes: [{ texto: nao, tipo: 'sec', valor: false }, { texto: sim, tipo: perigo ? 'perigo' : '', valor: true }], aoFechar: (v) => ok(!!v),
     });
   });

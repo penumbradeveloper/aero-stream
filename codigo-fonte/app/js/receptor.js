@@ -58,9 +58,15 @@
       try { dec.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: t, data: d })); } catch (e) { dec = null; esperando = true; pedir(); }
     }
     // a próxima imagem na ordem. Um quadro pode chegar fora de ordem (o pacote perdido foi reenviado): espera ~35 ms por ele; não veio, recomeça num quadro inteiro
+    // (1.0.29) ...e um PULO PEQUENO no número é de propósito: no modo jogo quem transmite manda menos quadros para quem está com a internet
+    // apertada (as camadas da 1.0.26), e o número do quadro pula (o vídeo avisa que pode). Antes o receptor só aceitava "o mesmo número ou o
+    // próximo": a 15 quadros/s ele mostrava UM quadro, esperava, jogava tudo fora e pedia um quadro inteiro, sem parar (a tela virava slide e os
+    // quadros inteiros, pesados, apertavam ainda mais a internet). O WebRTC já entrega os quadros completos e em ordem; aqui vai o mais perto à frente
     function andar() {
+      const M = 2 ** log2;
       for (;;) {
-        const i = fila.findIndex((f) => f.n === (numAnt + 1) % 2 ** log2 || f.n === numAnt);
+        let i = -1, melhor = Infinity;
+        for (let k = 0; k < fila.length; k++) { const dd = (fila[k].n - numAnt + M) % M; if (dd <= 16 && dd < melhor) { melhor = dd; i = k; } }
         if (i < 0) break;
         const [f] = fila.splice(i, 1); numAnt = f.n; decodificar(f.d, false);
       }

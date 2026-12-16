@@ -517,6 +517,7 @@
     if (d.cel !== undefined) par.cel = !!d.cel;
     par.aj = ajOk(d.aj);
     par.assistem = Array.isArray(d.vendo) ? d.vendo.filter((x) => typeof x === 'string' && x.length < 40).slice(0, 32) : null; // (1.0.25) quem vê a tela dessa pessoa
+    if (!!d.mudo !== !!par.mudo) par.mudoDesde = d.mudo ? Date.now() : 0;
     par.mudo = !!d.mudo; par.surdo = !!d.surdo; par.cam = !!d.cam; par.tela = !!d.tela; if (par.tela && !par.telaDesde) par.telaDesde = Date.now(); if (!par.tela) par.telaDesde = 0; A.evt.emit('chamada:tela', par.tela);
     const eraJogo = par.modo === 'jogo';
     par.modo = d.modo === 'jogo' ? 'jogo' : 'tela'; par.cor = corOk(d.cor); sujarCtl();
@@ -691,7 +692,7 @@
     for (const p of [...ch.pares.values()]) if (p.codigo === e.de && p.chave !== e.de + '/' + e.deDev) removerPar(p, { semSom: true });
     const relay = usarRelay(e.de);
     const pc = new RTCPeerConnection({ iceServers: ch.ice, bundlePolicy: 'max-bundle', iceTransportPolicy: relay ? 'relay' : 'all' });
-    const par = { relay, chave: e.de + '/' + e.deDev, codigo: e.de, dev: e.deDev, sessao: d.s || '', cel: !!d.cel, mbps: 0, limpo: 0, pc, ice: [], mudo: !!d.mudo, cam: !!d.cam, tela: !!d.tela, telaDesde: d.tela ? Date.now() : 0, tr: {}, midia: {}, tile: null, nivel: 0, rtt: 0, cx: !!d.cx };
+    const par = { relay, chave: e.de + '/' + e.deDev, codigo: e.de, dev: e.deDev, sessao: d.s || '', cel: !!d.cel, mbps: 0, limpo: 0, pc, ice: [], mudo: !!d.mudo, mudoDesde: d.mudo ? Date.now() : 0, cam: !!d.cam, tela: !!d.tela, telaDesde: d.tela ? Date.now() : 0, tr: {}, midia: {}, tile: null, nivel: 0, rtt: 0, cx: !!d.cx };
     if (par.cx && A.cripto && A.cripto.prepararPara) A.cripto.prepararPara([e.de]); // (1.0.26) a chave dele já fica pronta para a 1ª oferta
     par.modo = d.modo === 'jogo' ? 'jogo' : 'tela'; par.cor = corOk(d.cor);
     ch.pares.set(par.chave, par); par.criado = Date.now(); par.pcId = novoPcId();
@@ -1134,16 +1135,26 @@
     if (!v || !par.tela || !par.midia.tela || v.srcObject !== par.midia.tela) { par.pretoN = 0; return; }
     if (v.paused) v.play().catch(() => {});
     const semImagem = CH._semImagem ? CH._semImagem() : v.videoWidth <= 16; // (16x16 é o quadrinho que marca o ritmo da captura direta, não a imagem)
-    if (!semImagem && !(par.modo === 'jogo' && A.gpu.imagemPreta(v))) { par.pretoN = 0; return; }
+    // (1.0.29) a imagem toda preta conta também no modo NORMAL: a tela do Linux para o Windows às vezes ficava preta (o vídeo com tamanho, mas
+    // nada decodificado) e só o modo jogo conferia isso; ninguém pedia um quadro inteiro e a tela ficava preta até sair e entrar de novo.
+    // Cena escura de verdade não muda nada: com quadros novos saindo do decodificador (abaixo), é só escuro
+    if (!semImagem && !A.gpu.imagemPreta(v)) { par.pretoN = 0; par.pretoEscuro = 0; return; }
     const trT = par.rxJogo || (par.tr && par.tr.tela);
     // (1.0.3) imagem preta com quadros novos saindo do decodificador é só uma cena escura do jogo (tela de carregamento, noite, menu): antes
     // isso pedia quadro inteiro, religava o vídeo e, em ~12 s, refazia o envio da tela inteira. Era o congelamento no meio do jogo
     if (!semImagem && !CH._semImagem) {
-      let dec = -1; try { (await trT.receiver.getStats()).forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'video') dec = x.framesDecoded || 0; }); } catch (_) { /* sem números */ }
+      let dec = -1, pac = -1; try { (await trT.receiver.getStats()).forEach((x) => { if (x.type === 'inbound-rtp' && x.kind === 'video') { dec = x.framesDecoded || 0; pac = x.packetsReceived || 0; } }); } catch (_) { /* sem números */ }
       const ctlR = A.receptor && A.receptor.de(trT.receiver), proprio = !!(ctlR && ctlR.proprio && ctlR.est.fps > 0);
-      const anda = proprio || (dec >= 0 && par.pretoDec != null && dec > par.pretoDec); par.pretoDec = dec;
-      if (anda) { par.pretoN = 0; return; }
+      const anda = proprio || (dec >= 0 && par.pretoDec != null && dec > par.pretoDec), chega = pac >= 0 && par.pretoPac != null && pac - par.pretoPac >= 6;
+      par.pretoDec = dec; par.pretoPac = pac;
+      // (1.0.29) escura com imagem nova saindo: cena escura (nada a fazer). Só se continuar toda preta por ~20 s, UM pedido de quadro inteiro
+      // (barato: o decodificador da placa do Windows às vezes solta imagem preta até o próximo quadro inteiro). Nada mais que isso
+      if (anda) { par.pretoN = 0; par.pretoEscuro = (par.pretoEscuro || 0) + 1; if (par.pretoEscuro % 20 === 0 && par.pretoEscuro <= 60) pedirQuadro(par, 'tela', trT); return; }
+      // (1.0.29) toda preta, parada e sem nada chegando: é uma tela parada mesmo (quem mostra não mexe em nada). Pede um quadro inteiro, sem
+      // religar nem refazer nada
+      if (!chega && par.modo !== 'jogo') { par.pretoN = Math.min((par.pretoN || 0) + 1, 3); if (par.pretoN === 2) pedirQuadro(par, 'tela', trT); return; }
     }
+    par.pretoEscuro = 0;
     const n = par.pretoN = (par.pretoN || 0) + 1;
     if (n % 2 === 0) pedirQuadro(par, 'tela', trT);
     if (n === 4) { const st = v.srcObject; v.srcObject = null; v.srcObject = st; v.play().catch(() => {}); }
@@ -1358,10 +1369,21 @@
   CH.mudo = () => {
     if (!ch) return;
     ch.mudo = !ch.mudo;
-    if (ch.mic) ch.mic.enabled = !ch.mudo;
+    aplicarMudo();
     A.som.tocar(ch.mudo ? 'mic-off' : 'mic-on');
     avisarEstado(); pintarTudo();
   };
+  // (1.0.29) "mutava e mesmo assim dava pra ouvir, às vezes, até sair e voltar da call": o mudo vale para TODA trilha de voz que está indo
+  // para alguém (não só a guardada em ch.mic), e é conferido o tempo todo. Se alguma voltou a ficar ligada com você mudo, desliga e anota
+  function aplicarMudo(conferindo) {
+    if (!ch) return;
+    const on = !ch.mudo; let n = 0;
+    const acertar = (t) => { if (t && t.kind === 'audio' && t.enabled !== on) { t.enabled = on; n++; } };
+    acertar(ch.mic);
+    for (const par of ch.pares.values()) acertar(par.tr.voz && par.tr.voz.sender && par.tr.voz.sender.track);
+    if (conferindo && n) A.log.aviso('chamada: o microfone estava ' + (on ? 'desligado' : 'ligado') + ' em ' + n + ' trilha(s) com o botão ' + (on ? 'ligado' : 'mudo') + ': acertado');
+  }
+  CH._mudoTrilhas = () => (ch ? [ch.mic, ...[...ch.pares.values()].map((p) => p.tr.voz && p.tr.voz.sender && p.tr.voz.sender.track)].filter(Boolean).map((t) => t.enabled) : []); // (testes)
   CH.camera = async () => {
     if (!ch || !A.plat.camera) return;
     if (viva(ch.cam)) { ch.cam.stop(); ch.cam = null; }
@@ -1756,10 +1778,23 @@
     } catch (_) { /* navegador sem isso */ }
     return v;
   };
+  // (1.0.29) e do lado de quem ouve: a pessoa está muda há mais de 1,5 s e mesmo assim chega voz dela (um aparelho/versão com o mudo
+  // falhando)? A voz dela para de tocar AQUI até ela desmutar. Quem muta normalmente manda silêncio e nunca cai nisto
+  function calarSeVazar(par, v) {
+    const s = par.som && par.som.voz;
+    if (!par.mudo) { par.vazou = 0; if (par.calado) { par.calado = false; if (s && s.calar) s.calar(false); } return; }
+    if (par.calado || !s || !s.calar || !par.mudoDesde || Date.now() - par.mudoDesde < 1500) return;
+    par.vazou = v > 0.03 ? (par.vazou || 0) + 1 : 0;
+    if (par.vazou < 3) return;
+    par.calado = true; s.calar(true);
+    A.log.aviso('chamada: ' + par.codigo + ' está mudo mas a voz continuava chegando: calada aqui até desmutar');
+  }
   function medirFalas() {
     if (!ch || !ch.ui) return;
+    aplicarMudo(true);
     for (const par of ch.pares.values()) {
       const v = nivelPar(par);
+      calarSeVazar(par, v);
       const on = falouAgora(par.chave, !par.mudo && v > 0.02 && pisoFala(par.chave, v, [1.8, 0.006])) && !par.mudo;
       marcarFala(par.tile, on); par.falando = on;
       // (1.0.2) o volume acima do ruído (0 a 1) vai para o anel de fala, que brinca com ele

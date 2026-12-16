@@ -65,6 +65,24 @@ export async function tiktok(url) {
   return null;
 }
 
+// (1.0.29) a TikTok manda muitos vídeos em H.265 (HEVC) no endereço principal. No Linux o decodificador da placa solta, às vezes, um quadro com
+// linhas verdes nesse formato (aparece ao maximizar). Quando a mesma TikTok tem a versão H.264 do vídeo (a lista de qualidades), vai ela:
+// a de maior qualidade até 1080p. Sem a lista, o endereço de sempre
+function ttH264(v) {
+  const lista = Array.isArray(v && v.bitrateInfo) ? v.bitrateInfo : [];
+  let melhor = null, url = '';
+  for (const b of lista) {
+    if (!b || !/^h264/i.test(String(b.CodecType || b.codecType || ''))) continue;
+    const pa = b.PlayAddr || b.playAddr || {}, urls = Array.isArray(pa.UrlList) ? pa.UrlList : Array.isArray(pa.urlList) ? pa.urlList : [];
+    const u = urls.map(ttImg).find(Boolean); if (!u) continue;
+    const lado = Math.min(+pa.Width || +pa.width || 0, +pa.Height || +pa.height || 0);
+    if (lado > 1080) continue;
+    const br = +b.Bitrate || +b.bitrate || 0;
+    if (!melhor || br > melhor) { melhor = br || 1; url = u; }
+  }
+  return url;
+}
+
 // /api/tt?v=<id> (o vídeo) ou /api/tt?m=<url da música>: passa pelo Aero, com Range (dá para pular no vídeo) e limite por IP
 const memo = new Map();
 export async function ttMidia(request, url, env) {
@@ -78,7 +96,7 @@ export async function ttMidia(request, url, env) {
     let x = memo.get(id);
     if (!x || Date.now() - x.t > 300000) {
       const p = await paginaTT('https://www.tiktok.com/@i/video/' + id); const it = p && p.j['webapp.video-detail'] && p.j['webapp.video-detail'].itemInfo && p.j['webapp.video-detail'].itemInfo.itemStruct;
-      const v = (it && it.video) || {}, end = ttImg(v.playAddr || '') || ttImg(v.downloadAddr || '');
+      const v = (it && it.video) || {}, end = ttH264(v) || ttImg(v.playAddr || '') || ttImg(v.downloadAddr || '');
       if (!end) return nada();
       x = { t: Date.now(), end, cookie: p.cookie }; if (memo.size > 200) memo.clear(); memo.set(id, x);
     }

@@ -42,7 +42,7 @@ Coisas que você não encontra no seu app de chat de sempre:
 
 - 🎮 **Jogue no PC do seu amigo, de onde estiver.** Ele transmite e vocês jogam juntos na máquina dele, com mouse, teclado e até **4 controles** ao mesmo tempo.
 - 🖥️ **1080p a 60 fps de graça.** Todo mundo transmite em Full HD a 60 fps pela placa de vídeo; com a assinatura, até 4K e 240 fps.
-- 🕹️ **Todos os seus jogos num lugar só.** A Biblioteca do app do PC junta Steam, Epic, Heroic, Lutris, GOG, Battle.net, EA, Ubisoft, Xbox, emuladores e jogos soltos, conta as suas horas e mostra quais amigos estão jogando. No Linux, escolha o Proton de cada jogo (até nos da Steam, sem fechar a Steam), Gamescope, MangoHud e framegen do lsfg-vk.
+- 🕹️ **Todos os seus jogos num lugar só.** A Biblioteca do app do PC junta Steam, Epic, Heroic, Lutris, GOG, Battle.net, EA, Ubisoft, Xbox, emuladores e jogos soltos, conta as suas horas, mostra quais amigos estão jogando e as suas conquistas da Steam (com a raridade de cada uma). No Linux, escolha o Proton de cada jogo (até nos da Steam, sem fechar a Steam), Gamescope, MangoHud e framegen do lsfg-vk.
 - 🎬 **Cinema e visitantes.** Vejam um vídeo juntos na chamada, sincronizado, e mostre a sua tela para quem nem tem o Aero, por um link.
 - 📱 **O celular vira microfone.** Sem microfone no PC? Leia o QR code com o celular e a sua voz sai por ele na chamada, pelo Wi-Fi de casa.
 - 🎵 **Música junto, sem bot.** Cole um link do YouTube e a música toca ao mesmo tempo para todo mundo da conversa ou da chamada, com fila.
@@ -57,7 +57,7 @@ Coisas que você não encontra no seu app de chat de sempre:
 
 **🖥️ Transmissão** — a placa de vídeo codifica (H.264 por hardware) em até 1080p e 60 fps de graça (até 4K e 240 fps com a assinatura), com fps estável mesmo em jogo pesado. Som por aplicativo, com opções separadas para o som do próprio Aero e o da sua chamada do Discord. Servidores de retransmissão no mundo todo, para amigos de outro país assistirem também. No Linux, o modo jogo pode **capturar direto da placa** (KMS + VA-API, sem cópias, como o Sunshine): menos atraso e mais fps.
 
-**🕹️ Biblioteca** — todos os jogos do PC com capas, horas, abas suas e dez jeitos de ver (até um modo TV com controle); o Aero sai da frente quando o jogo abre e continua contando o tempo enquanto você conversa. Argumentos e programas de abertura, Proton/Wine/DLLs por jogo no Linux e emuladores (DuckStation, PPSSPP, Dolphin, shadPS4, MAME) com cópia dos saves. A Biblioteca pode aparecer no seu perfil, se você quiser.
+**🕹️ Biblioteca** — todos os jogos do PC com capas, horas, abas suas e dez jeitos de ver (até um modo TV com controle); o Aero sai da frente quando o jogo abre e continua contando o tempo enquanto você conversa. Argumentos e programas de abertura, Proton/Wine/DLLs por jogo no Linux e emuladores (DuckStation, PPSSPP, Dolphin, shadPS4, MAME) com cópia dos saves. Conquistas da Steam na página de cada jogo, lidas no seu PC (nada da sua conta sai dele). A Biblioteca pode aparecer no seu perfil, se você quiser.
 
 **🎮 Jogar junto** — controle, mouse e teclado remotos (até 4 controles), modo jogo com foco em latência, e o app inteiro funciona pelo controle (com um teclado de bolhas).
 
